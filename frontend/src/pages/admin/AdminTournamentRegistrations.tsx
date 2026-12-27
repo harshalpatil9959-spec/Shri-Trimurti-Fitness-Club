@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import api from "@/lib/api";
+import api, { resolveSocketUrl } from "@/lib/api";
 import { format } from "date-fns";
 import { Tournament } from "./AdminTournaments";
 import { io, Socket } from "socket.io-client";
@@ -76,8 +76,7 @@ export default function AdminTournamentRegistrations({ tournament, onBack }: { t
     fetchRegistrations();
 
     // Listen for real-time registration updates
-    const socketUrl = (import.meta.env.VITE_API_BASE_URL?.replace(/\/api\/?$/, '')) || import.meta.env.VITE_API_URL || "http://localhost:5000";
-    const socket: Socket = io(socketUrl);
+    const socket: Socket = io(resolveSocketUrl());
     socket.on("tournament_registration_success", () => {
       fetchRegistrations();
     });

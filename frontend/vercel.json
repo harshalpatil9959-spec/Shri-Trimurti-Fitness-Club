@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://shri-trimurti-fitness-club.onrender.com/api/:path*"
+      "destination": "https://shri-trimurti-fitness-club-p9fx.onrender.com/api/:path*"
     },
     {
       "source": "/tournaments/:id",

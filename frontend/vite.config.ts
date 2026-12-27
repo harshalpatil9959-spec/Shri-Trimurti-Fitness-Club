@@ -12,6 +12,32 @@ export default defineConfig(({ mode }) => ({
     hmr: {
       overlay: false,
     },
+    proxy: {
+      "/api": {
+        target: "http://localhost:5000",
+        changeOrigin: true,
+      },
+      "/socket.io": {
+        target: "http://localhost:5000",
+        ws: true,
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    host: "::",
+    port: 4173,
+    proxy: {
+      "/api": {
+        target: "http://localhost:5000",
+        changeOrigin: true,
+      },
+      "/socket.io": {
+        target: "http://localhost:5000",
+        ws: true,
+        changeOrigin: true,
+      },
+    },
   },
   plugins: [
     react(), 
@@ -45,9 +71,12 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+        clientsClaim: true,
+        skipWaiting: true,
+        cleanupOutdatedCaches: true,
+        navigateFallback: null,
         globPatterns: ['**/*.{css,ico,woff2}'],
         globIgnores: ['**/*AreaChart*', '**/*AdminScanner*', '**/logo.png', '**/og-image.png', '**/arena-*.jpg', '**/*.map'],
-        navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
       }
     })
   ].filter(Boolean),
