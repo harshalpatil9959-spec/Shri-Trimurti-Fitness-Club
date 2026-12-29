@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
   google_rating: 4.6,
   google_reviews_count: 150,
   multi_hour_discount_per_hour: 100,
+  allow_public_pay_at_turf: true,
 };
 
 /**

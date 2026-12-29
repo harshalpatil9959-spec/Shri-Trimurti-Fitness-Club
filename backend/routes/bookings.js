@@ -13,7 +13,7 @@ const loyaltyService = require('../services/loyaltyService');
 const couponService = require('../services/couponService');
 const { normalizeTo10Digits, formatTime12h, getAdminNotificationPhones } = require('../utils/phone');
 const { getActiveBookingBlockForDate, formatBlockErrorMessage } = require('../utils/bookingWindow');
-const { findOrCreateBookableSlot, timeToMinutes, hasAdjacentSameUserBooking, getExtraHourDiscountAmount } = require('../utils/slotOverlap');
+const { findOrCreateBookableSlot, timeToMinutes, hasAdjacentSameUserBooking, getExtraHourDiscountAmount, validatePublicPayAtTurf } = require('../utils/slotOverlap');
 
 router.post('/', bookingLimiter, async (req, res) => {
   try {
@@ -1318,36 +1318,45 @@ router.post('/submit-upi', bookingLimiter, async (req, res) => {
       utr_number,
       coupon_code,
       coins_redeemed,
+      payment_mode = 'upi_qr',
     } = req.body;
 
+    const isPayAtTurf = payment_mode === 'pay_at_turf';
     const hasCustomRange = Boolean(!slot_id && (!slot_ids || slot_ids.length === 0) && turf_id && customDate && customStartTime && customEndTime);
-    if (!name || (!phone && !email) || (!slot_id && (!slot_ids || slot_ids.length === 0) && !hasCustomRange) || !utr_number) {
-      return res.status(400).json({ error: 'Name, contact info (mobile number or email), slots, and UPI Ref ID are required' });
+    if (!name || (!phone && !email) || (!slot_id && (!slot_ids || slot_ids.length === 0) && !hasCustomRange) || (!isPayAtTurf && !utr_number)) {
+      return res.status(400).json({ error: isPayAtTurf ? 'Name, mobile number, and slot are required' : 'Name, contact info (mobile number or email), slots, and UPI Ref ID are required' });
     }
 
     const cleanEmail = email ? email.toLowerCase().trim() : '';
     const phone10 = phone ? normalizeTo10Digits(phone) : '';
     const cleanPhone = phone10 ? '91' + phone10 : '';
-    const cleanUtr = utr_number.trim();
+    const cleanUtr = isPayAtTurf ? null : String(utr_number).trim();
 
-    if (cleanUtr.length < 4) {
-      return res.status(400).json({ error: 'Please enter at least the last 4 digits of your UPI Ref ID' });
-    }
-
-    // Check duplicate UTR across all time (4-digit suffix collision or exact 12-digit match)
-    const duplicateQuery = cleanUtr.length < 10
-      ? "SELECT id FROM bookings WHERE (utr_number = $1 OR utr_number LIKE '%' || $1) AND status NOT IN ('cancelled', 'rejected')"
-      : "SELECT id FROM bookings WHERE utr_number = $1 AND status NOT IN ('cancelled', 'rejected')";
-
-    const duplicateUtr = await pool.query(duplicateQuery, [cleanUtr]);
-    if (duplicateUtr.rows.length > 0) {
-      if (cleanUtr.length < 10) {
-        return res.status(400).json({
-          error: `The 4-digit reference (${cleanUtr}) was previously used for another booking. Please enter your full 12-digit UPI Ref ID from your payment receipt to verify.`,
-          requiresFullUtr: true,
-        });
+    if (isPayAtTurf) {
+      const patCheck = await validatePublicPayAtTurf(pool, { phone: phone10 });
+      if (!patCheck.allowed) {
+        return res.status(patCheck.status || 400).json({ error: patCheck.error });
       }
-      return res.status(400).json({ error: 'This 12-digit UPI Ref ID has already been submitted for another booking' });
+    } else {
+      if (cleanUtr.length < 4) {
+        return res.status(400).json({ error: 'Please enter at least the last 4 digits of your UPI Ref ID' });
+      }
+
+      // Check duplicate UTR across all time (4-digit suffix collision or exact 12-digit match)
+      const duplicateQuery = cleanUtr.length < 10
+        ? "SELECT id FROM bookings WHERE (utr_number = $1 OR utr_number LIKE '%' || $1) AND status NOT IN ('cancelled', 'rejected')"
+        : "SELECT id FROM bookings WHERE utr_number = $1 AND status NOT IN ('cancelled', 'rejected')";
+
+      const duplicateUtr = await pool.query(duplicateQuery, [cleanUtr]);
+      if (duplicateUtr.rows.length > 0) {
+        if (cleanUtr.length < 10) {
+          return res.status(400).json({
+            error: `The 4-digit reference (${cleanUtr}) was previously used for another booking. Please enter your full 12-digit UPI Ref ID from your payment receipt to verify.`,
+            requiresFullUtr: true,
+          });
+        }
+        return res.status(400).json({ error: 'This 12-digit UPI Ref ID has already been submitted for another booking' });
+      }
     }
 
     // Check OTP verification: Either Email OR WhatsApp Phone must be verified
@@ -1558,28 +1567,33 @@ router.post('/submit-upi', bookingLimiter, async (req, res) => {
     const finalPayable = Math.max(300, grandTotal - totalDiscount);
 
     // Check if bank SMS credit was already received for this payment (Race condition: Bank SMS arrived first)
-    const cachedMatch = await bankSmsMatchingService.checkCachedBankCreditForUtr({
-      amount: finalPayable,
-      utr: cleanUtr,
-    });
-    const isAutoApproved = cachedMatch.matched;
-    const initialPaymentMode = isAutoApproved ? 'bank_sms' : 'upi_qr';
+    const cachedMatch = isPayAtTurf
+      ? { matched: false }
+      : await bankSmsMatchingService.checkCachedBankCreditForUtr({
+          amount: finalPayable,
+          utr: cleanUtr,
+        });
+    const isAutoApproved = isPayAtTurf ? true : cachedMatch.matched;
+    const initialPaymentMode = isPayAtTurf ? 'pay_at_turf' : (cachedMatch.matched ? 'bank_sms' : 'upi_qr');
+    const initialStatus = isPayAtTurf ? 'confirmed' : 'pending_verification';
 
     for (let i = 0; i < slotsQuery.rows.length; i++) {
       const slot = slotsQuery.rows[i];
       const price = Number(slot.price) || 800;
       // Allocate discount to the first slot, respecting the ₹300 minimum floor
-      const slotPaid = i === 0 ? Math.max(300, price - totalDiscount) : price;
+      const slotNet = i === 0 ? Math.max(300, price - totalDiscount) : price;
+      const slotPaid = isPayAtTurf ? 0 : slotNet;
+      const slotRemaining = isPayAtTurf ? slotNet : 0;
 
       const bookingRes = await pool.query(`
         INSERT INTO bookings (
           user_id, slot_id, status, payment_status, paid_amount, remaining_amount, 
           is_manual, payment_mode, utr_number, coupon_code, discount_amount,
           coins_redeemed, coins_discount_amount, loyalty_status
-        ) VALUES ($1, $2, 'pending_verification', 'pending', $3, 0, false, $4, $5, $6, $7, $8, $9, $10)
+        ) VALUES ($1, $2, $3, 'pending', $4, $5, false, $6, $7, $8, $9, $10, $11, $12)
         RETURNING *
       `, [
-        userId, slot.id, slotPaid, initialPaymentMode, cleanUtr,
+        userId, slot.id, initialStatus, slotPaid, slotRemaining, initialPaymentMode, cleanUtr,
         appliedCoupon ? appliedCoupon.code : null, i === 0 ? couponDiscount : 0,
         i === 0 ? coinsToRedeem : 0,
         i === 0 ? coinsDiscount : 0,
@@ -1617,7 +1631,70 @@ router.post('/submit-upi', bookingLimiter, async (req, res) => {
     const turfName = firstSlot.turf_name || firstSlot.facility_type || 'Sports Turf';
     const dateFormatted = typeof firstSlot.date === 'string' ? firstSlot.date.substring(0, 10) : new Date(firstSlot.date).toISOString().split('T')[0];
 
-    if (isAutoApproved) {
+    if (isPayAtTurf) {
+      // 1. Schedule Matchday Reminder & Post-Match Feedback
+      for (const cb of createdBookings) {
+        const matchedSlot = slotsQuery.rows.find((s) => s.id === cb.slot_id) || firstSlot;
+        notificationScheduler.scheduleBookingNotifications({
+          id: cb.id,
+          customer_phone: phone10,
+          customer_name: name,
+          turf_name: turfName,
+          date: matchedSlot.date,
+          start_time: matchedSlot.start_time,
+          end_time: matchedSlot.end_time,
+        });
+      }
+
+      // 2. Dispatch Customer Pay-at-Turf Confirmation Ticket + QR Pass
+      if (phone10) {
+        whatsappService.sendBookingConfirmationTicket({
+          phone: phone10,
+          bookingId: createdBookings[0].id,
+          customerName: name,
+          turfName,
+          date: dateFormatted,
+          slots: slotTimes,
+          totalAmount: finalPayable,
+          paidAmount: 0,
+          remainingAmount: finalPayable,
+          paymentMethod: 'pay_at_turf',
+          couponCode: appliedCoupon ? appliedCoupon.code : null,
+          discountAmount: couponDiscount,
+          qrToken: createdBookings[0].qr_token,
+        }).catch(err => console.error('[WEB PAY-AT-TURF WHATSAPP ERROR]', err.message));
+      }
+
+      if (cleanEmail) {
+        mailer.sendBookingConfirmed({
+          email: cleanEmail,
+          name,
+          bookingId: createdBookings[0].id.substring(0, 8).toUpperCase(),
+          turfName,
+          date: dateFormatted,
+          slots: slotTimes,
+          totalAmount: finalPayable,
+          qrToken: createdBookings[0].qr_token,
+        }).catch(() => {});
+      }
+
+      // 3. Notify Admin's personal WhatsApp
+      const adminPhones = getAdminNotificationPhones();
+      const adminAlert =
+`🏟️ *NEW PAY-AT-TURF WEB BOOKING*
+
+📋 *Booking ID:* #${createdBookings[0].id.substring(0, 8).toUpperCase()}
+🏟️ *Facility:* ${turfName}
+📅 *Date:* ${dateFormatted}
+⏰ *Time:* ${slotTimes.join(', ')}
+👤 *Player:* ${name} (+91 ${phone10})
+💰 *Balance Due at Turf:* ₹${finalPayable}
+
+✅ Auto-confirmed (Pay at Turf). QR Entry Pass sent to player.`;
+      for (const adminPhone of adminPhones) {
+        whatsappService.sendTextMessage({ to: adminPhone, text: adminAlert }).catch(() => {});
+      }
+    } else if (isAutoApproved) {
       // 1. Claim cached credit to prevent double usage
       await bankSmsMatchingService.claimCachedCreditForBooking(cachedMatch.credit.id, createdBookings[0].id);
 
@@ -1692,10 +1769,13 @@ router.post('/submit-upi', bookingLimiter, async (req, res) => {
     res.status(201).json({
       success: true,
       autoApproved: isAutoApproved,
+      paymentMode: initialPaymentMode,
       status: isAutoApproved ? 'confirmed' : 'pending_verification',
-      message: isAutoApproved
-        ? 'Payment verified instantly via Bank SMS! Your booking is confirmed.'
-        : 'Booking submitted successfully! Awaiting arena payment verification.',
+      message: isPayAtTurf
+        ? `Booking confirmed! Pay ₹${finalPayable} at the turf desk upon arrival.`
+        : isAutoApproved
+          ? 'Payment verified instantly via Bank SMS! Your booking is confirmed.'
+          : 'Booking submitted successfully! Awaiting arena payment verification.',
       bookings: createdBookings,
       totalAmount: grandTotal,
       finalPayable: finalPayable,

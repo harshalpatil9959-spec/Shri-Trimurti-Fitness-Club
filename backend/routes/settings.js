@@ -44,6 +44,7 @@ router.get('/contact', async (req, res) => {
         show_testimonials: false,
         show_location_map: true,
         multi_hour_discount_per_hour: 100,
+        allow_public_pay_at_turf: true,
         upi_id: 'harshvardhanp@slc',
         upi_qr_url: 'https://res.cloudinary.com/dvie6djfw/image/upload/v1794394762/shri-trimurti-fitness-club/upi-qr/active_upi_qr.png'
       });
@@ -116,7 +117,8 @@ router.put('/contact', authMiddleware, async (req, res) => {
     show_testimonials,
     show_location_map,
     upi_id, upi_qr_url,
-    multi_hour_discount_per_hour
+    multi_hour_discount_per_hour,
+    allow_public_pay_at_turf
   } = req.body;
 
   const parsedMultiHourDiscount =
@@ -147,6 +149,7 @@ router.put('/contact', authMiddleware, async (req, res) => {
           google_review_url = COALESCE($18, google_review_url),
           google_place_id = COALESCE($19, google_place_id),
           multi_hour_discount_per_hour = COALESCE($20, multi_hour_discount_per_hour),
+          allow_public_pay_at_turf = COALESCE($21, allow_public_pay_at_turf),
           updated_at = NOW()
       WHERE id = 1
       RETURNING *
@@ -161,7 +164,8 @@ router.put('/contact', authMiddleware, async (req, res) => {
       typeof show_location_map === 'boolean' ? show_location_map : null,
       google_review_url,
       google_place_id,
-      parsedMultiHourDiscount
+      parsedMultiHourDiscount,
+      typeof allow_public_pay_at_turf === 'boolean' ? allow_public_pay_at_turf : null
     ]);
     
     await cache.del('site:settings'); // Invalidate settings cache

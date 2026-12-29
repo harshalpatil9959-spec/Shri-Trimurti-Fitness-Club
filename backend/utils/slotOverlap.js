@@ -16,6 +16,56 @@ async function getExtraHourDiscountAmount() {
 }
 
 /**
+ * Checks whether public "Pay at Turf" is enabled and whether this phone number
+ * already holds an active upcoming unpaid Pay-at-Turf booking (max 1 allowed).
+ */
+async function validatePublicPayAtTurf(db, { phone }) {
+  const settings = await getLiveSettings();
+  if (settings?.allow_public_pay_at_turf === false) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Pay at Turf is currently disabled by the arena. Please complete payment via UPI QR.',
+    };
+  }
+
+  const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
+  if (!cleanPhone || cleanPhone.length !== 10) {
+    return {
+      allowed: false,
+      status: 400,
+      error: 'A valid 10-digit mobile number is required for Pay at Turf bookings.',
+    };
+  }
+
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const nowIST = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false });
+
+  const existing = await (db || pool).query(`
+    SELECT b.id, s.date, s.start_time, s.end_time
+    FROM bookings b
+    JOIN users u ON b.user_id = u.id
+    JOIN slots s ON b.slot_id = s.id
+    WHERE b.payment_mode = 'pay_at_turf'
+      AND b.payment_status = 'pending'
+      AND b.status IN ('confirmed', 'pending', 'pending_verification')
+      AND RIGHT(REGEXP_REPLACE(COALESCE(u.phone, ''), '[^0-9]', '', 'g'), 10) = $1
+      AND (s.date > $2::date OR (s.date = $2::date AND s.end_time > $3::time))
+    LIMIT 1
+  `, [cleanPhone, todayIST, nowIST]);
+
+  if (existing.rows.length > 0) {
+    return {
+      allowed: false,
+      status: 400,
+      error: 'You already have 1 active Pay-at-Turf booking. Please settle it at the desk or pay online via UPI QR for additional slots.',
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
  * Converts "HH:MM" or "HH:MM:SS" to total minutes since midnight.
  */
 function timeToMinutes(timeStr) {
@@ -479,6 +529,7 @@ module.exports = {
   minutesToTimeStr,
   normalizeTimeStr,
   getExtraHourDiscountAmount,
+  validatePublicPayAtTurf,
   calculateRangePrice,
   calculateRangePriceBreakdown,
   hasOverlappingBooking,

@@ -15,6 +15,7 @@ const bankSmsMatchingService = require('./bankSmsMatchingService');
 const loyaltyService = require('./loyaltyService');
 const couponService = require('./couponService');
 const settingsService = require('./settingsService');
+const notificationScheduler = require('./notificationScheduler');
 const { getActiveBookingBlockForDate, formatBlockErrorMessage } = require('../utils/bookingWindow');
 const {
   getSportMeta,
@@ -29,6 +30,7 @@ const {
   getExtraHourDiscountAmount,
   hasOverlappingBooking,
   hasAdjacentSameUserBooking,
+  validatePublicPayAtTurf,
   timeToMinutes,
   minutesToTimeStr,
 } = require('../utils/slotOverlap');
@@ -1185,6 +1187,12 @@ async function initiateSlotBooking({ from, slotId, userName = '' }) {
     });
 
     // 2. Send clean, single-screen mobile-optimized payment instructions
+    const liveSettings = await settingsService.getLiveSettings();
+    const allowPayAtTurf = liveSettings.allow_public_pay_at_turf !== false;
+    const payAtTurfLine = allowPayAtTurf
+      ? `\n🏟️ *Or Pay at Turf:* Tap *Pay at Turf* below to confirm now & pay at venue.`
+      : '';
+
     const paymentInstructions =
 `📋 *SLOT RESERVED (15 MINS)*
 🏟️ *Turf:* ${turfName}
@@ -1195,14 +1203,21 @@ async function initiateSlotBooking({ from, slotId, userName = '' }) {
 📲 *1-Tap Pay:* ${upiPayLink}
 👉 *UPI ID:* \`${upiId}\`
 
-⚡ *To Confirm:* Reply with *last 4 digits of UPI Ref ID* (e.g. \`8901\`) or send payment screenshot.`;
+⚡ *To Confirm:* Reply with *last 4 digits of UPI Ref ID* (e.g. \`8901\`) or send payment screenshot.${payAtTurfLine}`;
 
     const paymentButtons = [];
-    if (hasSpendableCoins && maxCoinsUsable > 0) {
+    if (allowPayAtTurf) {
+      paymentButtons.push({ id: 'BTN_PAY_AT_TURF', title: '🏟️ Pay at Turf' });
+    }
+    if (hasSpendableCoins && maxCoinsUsable > 0 && paymentButtons.length < 3) {
       paymentButtons.push({ id: 'BTN_USE_LOYALTY_COINS', title: `🪙 Use ${maxCoinsUsable} Coins` });
     }
-    paymentButtons.push({ id: 'BTN_CANCEL_BOOKING', title: '❌ Cancel Booking' });
-    paymentButtons.push({ id: 'BTN_STAFF', title: '👤 Talk to Desk' });
+    if (paymentButtons.length < 3) {
+      paymentButtons.push({ id: 'BTN_CANCEL_BOOKING', title: '❌ Cancel Booking' });
+    }
+    if (paymentButtons.length < 3) {
+      paymentButtons.push({ id: 'BTN_STAFF', title: '👤 Talk to Desk' });
+    }
 
     return sendInteractiveButtons({
       to: from,
@@ -1222,6 +1237,198 @@ async function initiateSlotBooking({ from, slotId, userName = '' }) {
 /**
  * Handles UTR Number submission and creates the pending booking in Neon DB
  */
+/**
+ * Confirm a public WhatsApp booking with Pay at Turf (no advance UTR required).
+ * Enforces `allow_public_pay_at_turf` toggle and max 1 active unpaid Pay-at-Turf booking per phone.
+ */
+async function handlePayAtTurfBooking({ from, session, io, userName = '' }) {
+  try {
+    const customerPhone = normalizeTo10Digits(from);
+    const payAtTurfCheck = await validatePublicPayAtTurf(pool, { phone: customerPhone });
+    if (!payAtTurfCheck.allowed) {
+      return sendInteractiveButtons({
+        to: from,
+        headerText: 'Pay at Turf Unavailable',
+        bodyText: `⚠️ ${payAtTurfCheck.error}\n\nYou can still confirm this slot right now by paying via the *UPI QR* above and replying with your *last 4 digits of UPI Ref ID*.`,
+        buttons: [
+          { id: 'BTN_CANCEL_BOOKING', title: '❌ Cancel Booking' },
+          { id: 'BTN_STAFF', title: '👤 Talk to Desk' },
+        ],
+      });
+    }
+
+    const slotRes = await pool.query(
+      'SELECT id, turf_id, date, start_time, end_time FROM slots WHERE id = $1',
+      [session.slotId]
+    );
+    if (slotRes.rows.length === 0) {
+      clearBookingSession(from);
+      return sendTextMessage({
+        to: from,
+        text: '⚠️ Sorry, that slot could not be found. Please start a new booking.',
+      });
+    }
+
+    const slotRow = slotRes.rows[0];
+    const slotDateStr = typeof slotRow.date === 'string'
+      ? slotRow.date.substring(0, 10)
+      : new Date(slotRow.date).toISOString().split('T')[0];
+
+    const conflict = await hasOverlappingBooking(pool, {
+      turfId: slotRow.turf_id,
+      date: slotDateStr,
+      startTime: slotRow.start_time,
+      endTime: slotRow.end_time,
+    });
+
+    if (conflict.conflict) {
+      clearBookingSession(from);
+      const activeSports = await getActiveFacilities();
+      return sendInteractiveButtons({
+        to: from,
+        headerText: 'Slot Conflict',
+        bodyText: `⚠️ Apologies! This slot was just booked by another player.\n\nTap below to pick another time slot.`,
+        buttons: buildSportActionButtons(activeSports, { includeStaff: true, bookButtonTitle: '🏟️ Other Slots' }),
+      });
+    }
+
+    let userRes = await pool.query('SELECT id, name FROM users WHERE phone = $1', [customerPhone]);
+    let userId;
+    let customerName = session.userName || userName || 'WhatsApp Player';
+    if (userRes.rows.length === 0) {
+      const newUser = await pool.query(
+        'INSERT INTO users (name, phone, role) VALUES ($1, $2, $3) RETURNING id',
+        [customerName, customerPhone, 'user']
+      );
+      userId = newUser.rows[0].id;
+    } else {
+      userId = userRes.rows[0].id;
+      if (!session.userName && userRes.rows[0].name) {
+        customerName = userRes.rows[0].name;
+      }
+    }
+
+    const coinsRedeemed = session.coinsRedeemed || 0;
+    const coinsDiscountAmount = session.coinsDiscountAmount || 0;
+    const couponCode = session.couponCode || null;
+    const couponDiscount = session.couponDiscount || 0;
+
+    const bookingRes = await pool.query(`
+      INSERT INTO bookings (
+        user_id, slot_id, status, payment_status, paid_amount, remaining_amount,
+        is_manual, payment_mode, utr_number, coupon_code, discount_amount,
+        coins_redeemed, coins_discount_amount, loyalty_status
+      ) VALUES ($1, $2, 'confirmed', 'pending', 0, $3, false, 'pay_at_turf', NULL, $4, $5, $6, $7, $8)
+      RETURNING *
+    `, [
+      userId,
+      session.slotId,
+      session.price,
+      couponCode,
+      couponDiscount,
+      coinsRedeemed,
+      coinsDiscountAmount,
+      coinsRedeemed > 0 ? 'redeemed' : 'none',
+    ]);
+
+    const createdBooking = bookingRes.rows[0];
+    const bookingIdCode = createdBooking.id.substring(0, 8).toUpperCase();
+
+    if (couponCode) {
+      try {
+        let cId = session.couponId;
+        if (!cId) {
+          const cLookup = await pool.query('SELECT id FROM coupons WHERE UPPER(code) = $1', [couponCode.toUpperCase()]);
+          if (cLookup.rows.length > 0) cId = cLookup.rows[0].id;
+        }
+        if (cId) {
+          await couponService.recordRedemptionInTransaction(pool, {
+            couponId: cId,
+            bookingId: createdBooking.id,
+            phone: customerPhone,
+            discountAmount: couponDiscount,
+            finalPaidAmount: session.price,
+          });
+        }
+      } catch (cErr) {
+        console.error('[COUPON REDEMPTION ON WA PAY-AT-TURF ERROR]', cErr.message);
+      }
+    }
+
+    if (coinsRedeemed > 0) {
+      try {
+        await loyaltyService.applyRedemptionInTransaction(pool, {
+          bookingId: createdBooking.id,
+          phone: customerPhone,
+          coinsToRedeem: coinsRedeemed,
+          channel: 'whatsapp',
+        });
+      } catch (lErr) {
+        console.error('[LOYALTY DEDUCT ON WA PAY-AT-TURF ERROR]', lErr.message);
+      }
+    }
+
+    clearBookingSession(from);
+    await cache.delPattern('bookings:*');
+    await cache.delPattern('slots:*');
+    await cache.del('admin:stats');
+    if (io) {
+      io.emit('booking_updated');
+    }
+
+    notificationScheduler.scheduleBookingNotifications({
+      id: createdBooking.id,
+      customer_phone: customerPhone,
+      customer_name: customerName,
+      turf_name: session.turfName,
+      date: slotRow.date,
+      start_time: slotRow.start_time,
+      end_time: slotRow.end_time,
+    });
+
+    await whatsapp.sendBookingConfirmationTicket({
+      phone: customerPhone,
+      bookingId: createdBooking.id,
+      customerName,
+      turfName: session.turfName,
+      date: session.date,
+      slots: [session.timeStr],
+      totalAmount: session.price,
+      paidAmount: 0,
+      remainingAmount: session.price,
+      paymentMethod: 'pay_at_turf',
+      couponCode,
+      discountAmount: couponDiscount,
+      qrToken: createdBooking.qr_token,
+    }).catch((err) => console.error('[WA PAY-AT-TURF TICKET ERROR]', err.message));
+
+    const adminPhones = getAdminNotificationPhones();
+    const couponNote = couponCode ? `\n🎟️ *Coupon:* ${couponCode} (-₹${couponDiscount})` : '';
+    const coinsNote = coinsRedeemed > 0 ? `\n🪙 *Trimurti Coins:* ${coinsRedeemed} TC (-₹${coinsDiscountAmount})` : '';
+    const adminAlert =
+`🏟️ *NEW PAY-AT-TURF WHATSAPP BOOKING*
+
+📋 *Booking ID:* #${bookingIdCode}
+🏟️ *Facility:* ${session.turfName}
+📅 *Date:* ${session.date}
+⏰ *Time:* ${session.timeStr}
+👤 *Player:* ${customerName} (+91 ${customerPhone})
+💰 *Balance Due at Turf:* ₹${session.price}${couponNote}${coinsNote}
+
+✅ Auto-confirmed (Pay at Turf). QR Entry Pass sent to player.`;
+
+    for (const adminPhone of adminPhones) {
+      sendTextMessage({ to: adminPhone, text: adminAlert }).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[WA BOT PAY AT TURF ERROR]', err);
+    return sendTextMessage({
+      to: from,
+      text: '⚠️ An error occurred while confirming your Pay-at-Turf booking. Please try again or contact our arena desk.',
+    });
+  }
+}
+
 async function handleUtrSubmission({ from, utr, session, io, userName = '' }) {
   try {
     const cleanUtr = String(utr).trim();
@@ -1851,6 +2058,16 @@ Our turf manager is also reachable directly at 📞 +91 9595153006.`;
 
   // User is in AWAITING_PAYMENT state and sends message
   if (activeSession && activeSession.state === 'AWAITING_PAYMENT') {
+    // Pay at Turf confirmation (auto-confirm with 1 active unpaid booking limit)
+    if (
+      payload === 'BTN_PAY_AT_TURF' ||
+      normalizedText === 'pay at turf' ||
+      normalizedText === 'pay later' ||
+      normalizedText === 'pay on turf'
+    ) {
+      return handlePayAtTurfBooking({ from, session: activeSession, io, userName });
+    }
+
     // 0. User requests to apply Trimurti Coins discount
     if (
       payload === 'BTN_USE_LOYALTY_COINS' ||

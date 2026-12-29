@@ -66,6 +66,7 @@ export default function AdminSettings() {
   const [showTestimonials, setShowTestimonials] = useState(false);
   const [togglingTestimonials, setTogglingTestimonials] = useState(false);
   const [showLocationMap, setShowLocationMap] = useState(true);
+  const [allowPublicPayAtTurf, setAllowPublicPayAtTurf] = useState(true);
   const [passkeys, setPasskeys] = useState<any[]>([]);
   const [enrollingBiometric, setEnrollingBiometric] = useState(false);
   const supportsBiometrics = typeof window !== "undefined" && browserSupportsWebAuthn();
@@ -159,6 +160,7 @@ export default function AdminSettings() {
       setUpiQrUrl(res.data.upi_qr_url || "https://res.cloudinary.com/dvie6djfw/image/upload/v1794394762/shri-trimurti-fitness-club/upi-qr/active_upi_qr.png");
       setShowTestimonials(res.data.show_testimonials === true);
       setShowLocationMap(res.data.show_location_map !== false);
+      setAllowPublicPayAtTurf(res.data.allow_public_pay_at_turf !== false);
       setLoyaltyEnabled(res.data.loyalty_enabled ?? true);
       setLoyaltyCoinsPerSlot(Number(res.data.loyalty_coins_per_slot) || 10);
       setLoyaltyMilestoneTarget(Number(res.data.loyalty_milestone_target) || 20);
@@ -381,7 +383,8 @@ export default function AdminSettings() {
         multi_hour_discount_per_hour: Math.max(0, parseInt(multiHourDiscountPerHour || "0", 10) || 0),
         upi_id: upiId,
         upi_qr_url: upiQrUrl,
-        show_location_map: showLocationMap
+        show_location_map: showLocationMap,
+        allow_public_pay_at_turf: allowPublicPayAtTurf
       });
       toast.success("Settings updated!");
     } catch { toast.error("Failed to update settings"); }
@@ -1013,6 +1016,29 @@ export default function AdminSettings() {
                     <div className="text-3xl font-black text-primary">
                       {(parseFloat(gatewayPercent || "0") * (1 + parseFloat(gstPercent || "0") / 100)).toFixed(2)}%
                     </div>
+                  </div>
+
+                  <div className="bg-secondary/20 border border-border rounded-xl p-4 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-bold text-foreground">Public "Pay at Turf" Checkout</p>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          allowPublicPayAtTurf
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                            : 'bg-muted text-muted-foreground border border-border'
+                        }`}>
+                          {allowPublicPayAtTurf ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Allows players on Website &amp; WhatsApp to auto-confirm 1 active unpaid booking at a time and pay at the venue.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={allowPublicPayAtTurf}
+                      onCheckedChange={setAllowPublicPayAtTurf}
+                      aria-label="Toggle Public Pay at Turf"
+                    />
                   </div>
 
                   <div className="flex justify-end">

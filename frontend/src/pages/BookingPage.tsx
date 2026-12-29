@@ -37,6 +37,7 @@ import {
   getPeriodForTime,
   groupStandardSlots,
   LoyaltyStatus,
+  PaymentMethod,
   PublicOffer,
   SlotGroup,
   UpiSettings,
@@ -130,6 +131,8 @@ export default function BookingPage() {
   const [redeemCoins, setRedeemCoins] = useState(false);
   const [utrNumber, setUtrNumber] = useState("");
   const [requiresFullUtr, setRequiresFullUtr] = useState(false);
+  const [allowPublicPayAtTurf, setAllowPublicPayAtTurf] = useState(true);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("upi_qr");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
 
@@ -153,6 +156,11 @@ export default function BookingPage() {
         }
         if (res.data?.google_maps_url) {
           setGoogleMapsUrl(res.data.google_maps_url);
+        }
+        const payAtTurfAllowed = res.data?.allow_public_pay_at_turf !== false;
+        setAllowPublicPayAtTurf(payAtTurfAllowed);
+        if (!payAtTurfAllowed) {
+          setPaymentMethod("upi_qr");
         }
         if (res.data?.upi_id || res.data?.upi_qr_url) {
           setUpiSettings({
@@ -844,14 +852,17 @@ export default function BookingPage() {
       toast.error("Selected time slot has passed.");
       return;
     }
-    const minLen = requiresFullUtr ? 10 : 4;
-    if (!utrNumber || utrNumber.trim().length < minLen) {
-      toast.error(
-        requiresFullUtr
-          ? "Please enter the full 12-digit UPI Ref ID."
-          : "Please enter at least the last 4 digits of your UPI Ref ID."
-      );
-      return;
+    const isPayAtTurf = paymentMethod === "pay_at_turf" && allowPublicPayAtTurf;
+    if (!isPayAtTurf) {
+      const minLen = requiresFullUtr ? 10 : 4;
+      if (!utrNumber || utrNumber.trim().length < minLen) {
+        toast.error(
+          requiresFullUtr
+            ? "Please enter the full 12-digit UPI Ref ID."
+            : "Please enter at least the last 4 digits of your UPI Ref ID."
+        );
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -864,6 +875,7 @@ export default function BookingPage() {
       duration_mins: durationMins,
       value: finalPayable,
       currency: "INR",
+      payment_mode: isPayAtTurf ? "pay_at_turf" : "upi_qr",
       has_coupon: Boolean(appliedCoupon),
       coins_used: Boolean(redeemCoins && coinsDiscount > 0),
     });
@@ -878,7 +890,8 @@ export default function BookingPage() {
             date: selectedSlot.customRange.date,
             start_time: selectedSlot.customRange.start_time,
             end_time: selectedSlot.customRange.end_time,
-            utr_number: utrNumber.trim(),
+            payment_mode: isPayAtTurf ? "pay_at_turf" : "upi_qr",
+            utr_number: isPayAtTurf ? undefined : utrNumber.trim(),
             coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
             coins_redeemed: redeemCoins && maxRedeemableCoins > 0 ? maxRedeemableCoins : 0,
           }
@@ -887,7 +900,8 @@ export default function BookingPage() {
             phone,
             email,
             slot_id: selectedSlot.id,
-            utr_number: utrNumber.trim(),
+            payment_mode: isPayAtTurf ? "pay_at_turf" : "upi_qr",
+            utr_number: isPayAtTurf ? undefined : utrNumber.trim(),
             coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
             coins_redeemed: redeemCoins && maxRedeemableCoins > 0 ? maxRedeemableCoins : 0,
           };
@@ -927,7 +941,11 @@ export default function BookingPage() {
             durationMins,
             value: finalPayable,
           });
-          toast.success("Payment verified via Bank SMS. Your slot is confirmed.");
+          toast.success(
+            isPayAtTurf
+              ? `Booking confirmed! Pay ₹${finalPayable} at the turf.`
+              : "Payment verified via Bank SMS. Your slot is confirmed."
+          );
         } else {
           toast.info("Booking submitted. Verification is underway.");
         }
@@ -1291,6 +1309,9 @@ export default function BookingPage() {
                           upiSettings={upiSettings}
                           utrNumber={utrNumber}
                           requiresFullUtr={requiresFullUtr}
+                          allowPublicPayAtTurf={allowPublicPayAtTurf}
+                          paymentMethod={paymentMethod}
+                          onChangePaymentMethod={setPaymentMethod}
                           isSubmitting={isSubmitting}
                           isSlotExpired={isSelectedSlotExpired}
                           conflictError={conflictError}
@@ -1335,7 +1356,8 @@ export default function BookingPage() {
                       canSubmitPayment={
                         !isSelectedSlotExpired &&
                         !conflictError &&
-                        utrNumber.trim().length >= (requiresFullUtr ? 10 : 4)
+                        ((paymentMethod === "pay_at_turf" && allowPublicPayAtTurf) ||
+                          utrNumber.trim().length >= (requiresFullUtr ? 10 : 4))
                       }
                       onEditSlot={() => {
                         setConflictError(null);

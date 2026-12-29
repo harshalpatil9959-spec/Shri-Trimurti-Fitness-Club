@@ -3,6 +3,8 @@ import { formatTime12Hour } from "@/lib/utils";
 
 export type BookingStage = "schedule" | "details" | "payment" | "confirmation";
 
+export type PaymentMethod = "upi_qr" | "pay_at_turf";
+
 export type SlotStatus =
   | "available"
   | "selected"
@@ -108,6 +110,7 @@ export interface ConfirmedBooking {
   id: string;
   status: string;
   payment_status?: string;
+  payment_mode?: string;
   paid_amount?: number | string;
   remaining_amount?: number | string;
   utr_number?: string;

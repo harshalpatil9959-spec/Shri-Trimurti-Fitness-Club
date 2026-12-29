@@ -110,9 +110,18 @@ export default function BookingConfirmationStep({
   const shortId = confirmedBooking?.id
     ? confirmedBooking.id.substring(0, 8).toUpperCase()
     : "PENDING";
-  const displayedAmount = confirmedBooking?.paid_amount
-    ? Number(confirmedBooking.paid_amount)
-    : finalPayable;
+  const isPayAtTurf =
+    confirmedBooking?.payment_mode === "pay_at_turf" ||
+    (Number(confirmedBooking?.paid_amount || 0) === 0 &&
+      Number(confirmedBooking?.remaining_amount || 0) > 0);
+  const dueAtTurfAmount = Number(
+    confirmedBooking?.remaining_amount || finalPayable
+  );
+  const displayedAmount = isPayAtTurf
+    ? dueAtTurfAmount
+    : confirmedBooking?.paid_amount
+      ? Number(confirmedBooking.paid_amount)
+      : finalPayable;
   const cleanWaDigits = contactPhone.replace(/\D/g, "") || "919595153006";
   const mapsHref = googleMapsUrl || ARENA_DEFAULT_MAP_URL;
 
@@ -300,13 +309,19 @@ export default function BookingConfirmationStep({
               </span>
             </div>
             <div className="flex justify-between items-center">
-              <span className="text-muted-foreground">Payment Amount</span>
-              <span className="font-bold text-foreground tabular-nums">₹{displayedAmount}</span>
+              <span className="text-muted-foreground">
+                {isPayAtTurf ? "Due at Turf" : "Payment Amount"}
+              </span>
+              <span className="font-bold text-foreground tabular-nums">
+                {isPayAtTurf ? `₹${displayedAmount} (Pay at Turf)` : `₹${displayedAmount}`}
+              </span>
             </div>
             <div className="flex justify-between items-center gap-3">
-              <span className="text-muted-foreground shrink-0">UPI Ref ID (UTR)</span>
+              <span className="text-muted-foreground shrink-0">
+                {isPayAtTurf ? "Payment Mode" : "UPI Ref ID (UTR)"}
+              </span>
               <span className="font-mono font-semibold text-foreground break-all text-right">
-                {utrNumber || confirmedBooking?.utr_number || "—"}
+                {isPayAtTurf ? "PAY AT TURF" : utrNumber || confirmedBooking?.utr_number || "—"}
               </span>
             </div>
             <div className="flex justify-between items-center pt-2 border-t border-border">
@@ -323,7 +338,9 @@ export default function BookingConfirmationStep({
                 }
               >
                 {uiState === "confirmed"
-                  ? "Verified & Confirmed"
+                  ? isPayAtTurf
+                    ? "Confirmed • Pay at Turf"
+                    : "Verified & Confirmed"
                   : uiState === "failed"
                     ? backendStatus === "cancelled"
                       ? "Cancelled"

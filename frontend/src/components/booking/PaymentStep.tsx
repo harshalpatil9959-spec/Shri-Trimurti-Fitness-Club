@@ -4,8 +4,10 @@ import { QRCodeSVG } from "qrcode.react";
 import {
   AlertTriangle,
   ArrowLeft,
+  Banknote,
   CalendarDays,
   Check,
+  CheckCircle2,
   Clock,
   Coins,
   Copy,
@@ -13,13 +15,14 @@ import {
   Gift,
   Loader2,
   Lock,
+  QrCode,
   Tag,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { LoyaltyStatus, PublicOffer, SlotGroup, UpiSettings } from "./types";
+import { LoyaltyStatus, PaymentMethod, PublicOffer, SlotGroup, UpiSettings } from "./types";
 
 interface PaymentStepProps {
   facilityName: string;
@@ -39,6 +42,9 @@ interface PaymentStepProps {
   upiSettings: UpiSettings;
   utrNumber: string;
   requiresFullUtr: boolean;
+  allowPublicPayAtTurf?: boolean;
+  paymentMethod?: PaymentMethod;
+  onChangePaymentMethod?: (v: PaymentMethod) => void;
   isSubmitting: boolean;
   isSlotExpired?: boolean;
   conflictError: string | null;
@@ -70,6 +76,9 @@ export default function PaymentStep({
   upiSettings,
   utrNumber,
   requiresFullUtr,
+  allowPublicPayAtTurf = true,
+  paymentMethod = "upi_qr",
+  onChangePaymentMethod,
   isSubmitting,
   isSlotExpired = false,
   conflictError,
@@ -483,8 +492,112 @@ export default function PaymentStep({
         )}
       </div>
 
-      {/* UPI Scan, Instructions & UTR Reference Card */}
+      {/* Payment Method Selector (when Public Pay at Turf is enabled) */}
+      {allowPublicPayAtTurf && onChangePaymentMethod && (
+        <div
+          role="radiogroup"
+          aria-label="Choose Payment Method"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={paymentMethod === "upi_qr"}
+            onClick={() => onChangePaymentMethod("upi_qr")}
+            disabled={isSubmitting}
+            className={cn(
+              "flex items-start gap-3 rounded-xl border p-4 text-left transition-colors min-h-[72px]",
+              paymentMethod === "upi_qr"
+                ? "border-primary bg-primary/[0.06] ring-1 ring-primary/30"
+                : "border-border bg-card hover:bg-muted/40"
+            )}
+          >
+            <div
+              className={cn(
+                "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border",
+                paymentMethod === "upi_qr"
+                  ? "border-primary/40 bg-primary/15 text-primary"
+                  : "border-border bg-muted text-muted-foreground"
+              )}
+            >
+              <QrCode className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-foreground">Pay Now (UPI QR)</p>
+                {paymentMethod === "upi_qr" && (
+                  <CheckCircle2 className="h-4 w-4 text-primary shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Scan QR &amp; submit UTR for verification
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={paymentMethod === "pay_at_turf"}
+            onClick={() => onChangePaymentMethod("pay_at_turf")}
+            disabled={isSubmitting}
+            className={cn(
+              "flex items-start gap-3 rounded-xl border p-4 text-left transition-colors min-h-[72px]",
+              paymentMethod === "pay_at_turf"
+                ? "border-primary bg-primary/[0.06] ring-1 ring-primary/30"
+                : "border-border bg-card hover:bg-muted/40"
+            )}
+          >
+            <div
+              className={cn(
+                "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border",
+                paymentMethod === "pay_at_turf"
+                  ? "border-primary/40 bg-primary/15 text-primary"
+                  : "border-border bg-muted text-muted-foreground"
+              )}
+            >
+              <Banknote className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-foreground">Pay at Turf</p>
+                {paymentMethod === "pay_at_turf" && (
+                  <CheckCircle2 className="h-4 w-4 text-primary shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Confirm now &amp; pay ₹{finalPayable} at venue
+              </p>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* UPI Scan, Instructions & UTR Reference Card OR Pay at Turf Summary */}
       <div className="rounded-2xl border border-border bg-card p-5 sm:p-6 space-y-5 shadow-xs">
+        {allowPublicPayAtTurf && paymentMethod === "pay_at_turf" ? (
+          <div className="rounded-xl border border-primary/25 bg-primary/[0.04] p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Banknote className="h-5 w-5 text-primary" />
+                <h3 className="text-sm font-bold text-foreground">
+                  Instant Slot Confirmation — Pay at Venue
+                </h3>
+              </div>
+              <span className="font-heading text-base font-bold text-foreground tabular-nums">
+                Due at Turf: ₹{finalPayable}
+              </span>
+            </div>
+            <ul className="space-y-1.5 text-xs text-muted-foreground list-disc pl-4">
+              <li>Your slot and QR Gate Entry Pass are confirmed immediately.</li>
+              <li>Pay ₹{finalPayable} via Cash or UPI at the turf counter before kick-off.</li>
+              <li>
+                Fair-use policy: 1 active unpaid Pay-at-Turf booking is allowed per phone number at a time.
+              </li>
+            </ul>
+          </div>
+        ) : (
+          <>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
           {/* QR Box */}
           <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-white p-4 text-zinc-900">
@@ -649,6 +762,8 @@ export default function PaymentStep({
             )}
           </p>
         </div>
+          </>
+        )}
 
         <div className="flex items-center gap-3 pt-1">
           <Button
@@ -662,15 +777,23 @@ export default function PaymentStep({
           </Button>
           <Button
             type="button"
-            disabled={isSubmitting || !isUtrReady || hasBlockingError}
+            disabled={
+              isSubmitting ||
+              hasBlockingError ||
+              (!(allowPublicPayAtTurf && paymentMethod === "pay_at_turf") && !isUtrReady)
+            }
             onClick={onSubmitBooking}
             className="flex-[2] h-11 font-semibold gap-2"
           >
             {isSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Submitting Verification…
+                {allowPublicPayAtTurf && paymentMethod === "pay_at_turf"
+                  ? "Confirming Slot…"
+                  : "Submitting Verification…"}
               </>
+            ) : allowPublicPayAtTurf && paymentMethod === "pay_at_turf" ? (
+              "Confirm & Pay at Turf"
             ) : (
               "Submit & Reserve Slot"
             )}
