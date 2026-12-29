@@ -1281,7 +1281,7 @@ async function handlePayAtTurfBooking({ from, session, io, userName = '' }) {
       endTime: slotRow.end_time,
     });
 
-    if (conflict.conflict) {
+    if (conflict) {
       clearBookingSession(from);
       const activeSports = await getActiveFacilities();
       return sendInteractiveButtons({
