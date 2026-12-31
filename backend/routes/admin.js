@@ -3,6 +3,7 @@ const router = express.Router();
 const pool = require('../config/db');
 const authMiddleware = require('../middleware/auth');
 const cache = require('../config/cache');
+const { normalizeTo10Digits } = require('../utils/phone');
 
 router.get('/stats', authMiddleware, async (req, res) => {
   try {
@@ -169,6 +170,46 @@ router.get('/live-pulse', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('Live pulse error:', err);
     res.status(500).json({ error: 'Server error fetching live pulse' });
+  }
+});
+
+// Lookup returning customer by 10-digit phone for Admin manual booking auto-fill
+router.get('/customer-lookup', authMiddleware, async (req, res) => {
+  try {
+    const phone10 = normalizeTo10Digits(req.query.phone || '');
+    if (!phone10 || phone10.length !== 10) {
+      return res.json({ found: false });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         u.id,
+         u.name,
+         u.phone,
+         COUNT(b.id) FILTER (WHERE b.status != 'cancelled')::int AS total_bookings
+       FROM users u
+       LEFT JOIN bookings b ON b.user_id = u.id
+       WHERE RIGHT(REGEXP_REPLACE(COALESCE(u.phone, ''), '[^0-9]', '', 'g'), 10) = $1
+       GROUP BY u.id, u.name, u.phone
+       ORDER BY u.created_at DESC
+       LIMIT 1`,
+      [phone10]
+    );
+
+    if (result.rows.length === 0) {
+      return res.json({ found: false });
+    }
+
+    const customer = result.rows[0];
+    return res.json({
+      found: true,
+      name: customer.name || '',
+      phone: phone10,
+      totalBookings: customer.total_bookings || 0,
+    });
+  } catch (err) {
+    console.error('[CUSTOMER LOOKUP ERROR]', err);
+    return res.status(500).json({ error: 'Failed to lookup customer' });
   }
 });
 

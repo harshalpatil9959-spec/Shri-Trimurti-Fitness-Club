@@ -58,6 +58,9 @@ export default function AdminBookings() {
   const [showModal, setShowModal] = useState(false);
   const [bName, setBName] = useState("");
   const [bPhone, setBPhone] = useState("");
+  const [lookingUpCustomer, setLookingUpCustomer] = useState(false);
+  const [matchedCustomer, setMatchedCustomer] = useState<{ name: string; totalBookings: number } | null>(null);
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [bFacility, setBFacility] = useState("cricket");
   const [bDate, setBDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [bSlots, setBSlots] = useState<any[]>([]);
@@ -155,6 +158,48 @@ export default function AdminBookings() {
     loadSlots();
   }, [bDate, bFacility, bStartInterval, bDuration, showModal]);
 
+  useEffect(() => {
+    if (!showModal) {
+      setLookingUpCustomer(false);
+      return;
+    }
+    const digits = bPhone.replace(/\D/g, "").slice(-10);
+    if (digits.length !== 10) {
+      setLookingUpCustomer(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLookingUpCustomer(true);
+      try {
+        const res = await api.get("/admin/customer-lookup", {
+          params: { phone: digits },
+        });
+        if (cancelled) return;
+        if (res.data?.found) {
+          const foundName = String(res.data.name || "").trim();
+          const totalBookings = Number(res.data.totalBookings || 0);
+          setMatchedCustomer({ name: foundName, totalBookings });
+          if (foundName && foundName !== "WhatsApp Player" && !nameManuallyEdited) {
+            setBName(foundName);
+          }
+        } else {
+          setMatchedCustomer(null);
+        }
+      } catch {
+        if (!cancelled) setMatchedCustomer(null);
+      } finally {
+        if (!cancelled) setLookingUpCustomer(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [bPhone, showModal, nameManuallyEdited]);
+
   const handleCreateBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSlot || !bName || !bPhone) return toast.error("Fill all fields");
@@ -191,6 +236,8 @@ export default function AdminBookings() {
       setBAppliedCoupon(null);
       setBCustomDiscount(0);
       setBName(""); setBPhone(""); setSelectedSlot(""); // Full reset
+      setMatchedCustomer(null);
+      setNameManuallyEdited(false);
       fetchBookings();
     } catch (e: any) {
       toast.error(e.response?.data?.error || "Failed to create booking");
@@ -1029,12 +1076,47 @@ export default function AdminBookings() {
             <form onSubmit={handleCreateBooking} className="flex flex-col flex-1 min-h-0">
               <div className="flex-1 overflow-y-auto px-4 py-3 sm:px-6 sm:py-4 space-y-3 sm:space-y-4">
               <div>
-                <label className="text-sm text-muted-foreground block mb-1">Customer Name</label>
-                <Input value={bName} onChange={e => setBName(e.target.value)} required className="bg-background" />
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-sm text-muted-foreground">Phone Number</label>
+                  {lookingUpCustomer ? (
+                    <span className="text-[11px] text-muted-foreground">Looking up…</span>
+                  ) : matchedCustomer ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                      <Check className="w-3 h-3" />
+                      Returning{matchedCustomer.totalBookings > 0 ? ` • ${matchedCustomer.totalBookings} booking${matchedCustomer.totalBookings === 1 ? "" : "s"}` : ""}
+                    </span>
+                  ) : null}
+                </div>
+                <Input
+                  type="tel"
+                  inputMode="numeric"
+                  placeholder="10-digit mobile number"
+                  value={bPhone}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setBPhone(val);
+                    const digits = val.replace(/\D/g, "").slice(-10);
+                    if (digits.length < 10) {
+                      setMatchedCustomer(null);
+                      setNameManuallyEdited(false);
+                    }
+                  }}
+                  required
+                  className="bg-background"
+                />
               </div>
               <div>
-                <label className="text-sm text-muted-foreground block mb-1">Phone Number</label>
-                <Input value={bPhone} onChange={e => setBPhone(e.target.value)} required className="bg-background" />
+                <label className="text-sm text-muted-foreground block mb-1">Customer Name</label>
+                <Input
+                  placeholder="Player full name"
+                  value={bName}
+                  onChange={e => {
+                    setBName(e.target.value);
+                    setNameManuallyEdited(true);
+                  }}
+                  required
+                  className="bg-background"
+                />
               </div>
               <div className="flex gap-4">
                 <div className="flex-1">

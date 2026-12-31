@@ -187,6 +187,10 @@ router.post('/', bookingLimiter, async (req, res) => {
       userId = newUser.rows[0].id;
     } else {
       userId = userResult.rows[0].id;
+      const existingName = (userResult.rows[0].name || '').trim();
+      if ((!existingName || existingName === 'WhatsApp Player') && name && name.trim()) {
+        await pool.query('UPDATE users SET name = $1 WHERE id = $2', [name.trim(), userId]);
+      }
     }
 
     let totalAmount = Number(slot.price) || 800;
