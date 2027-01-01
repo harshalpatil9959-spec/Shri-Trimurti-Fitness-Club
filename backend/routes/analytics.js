@@ -182,36 +182,42 @@ router.get('/', authMiddleware, async (req, res) => {
 router.get('/finance', authMiddleware, async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
-    const now = new Date();
-    const today = now.toISOString().split('T')[0];
-    
-    // Default to last 30 days if not provided
-    const last30 = new Date(now);
-    last30.setDate(now.getDate() - 30);
-    const last30Str = last30.toISOString().split('T')[0];
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const last30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const last30Str = last30.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
     const effectiveStart = startDate || last30Str;
     const effectiveEnd = endDate || today;
 
-    // 1. Unified Revenue Split (Bookings + Table Sessions)
+    // 1. Unified Revenue Split (Bookings + Table Sessions) by actual IST collection date
     const unifiedQuery = `
       WITH unified_revenue AS (
-        -- Payments from bookings, filtered by the booking's slot date
-        SELECT p.amount, p.platform_fee, p.method, p.is_settled, s.date as revenue_date
+        SELECT
+          p.amount,
+          p.platform_fee,
+          LOWER(COALESCE(p.method, 'upi')) as method,
+          p.is_settled,
+          (p.created_at AT TIME ZONE 'Asia/Kolkata')::date as revenue_date
         FROM payments p
         JOIN bookings b ON b.id = p.booking_id
-        JOIN slots s ON s.id = b.slot_id
-        WHERE b.status != 'cancelled' AND s.date BETWEEN $1 AND $2
+        WHERE b.status NOT IN ('cancelled', 'rejected')
+          AND (p.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
         UNION ALL
-        -- Direct revenue from completed table sessions (Snooker/Pool walk-ins)
-        SELECT total_amount as amount, 0 as platform_fee, payment_mode as method, true as is_settled, end_time::date as revenue_date 
-        FROM table_sessions WHERE status = 'completed' AND end_time::date BETWEEN $1 AND $2
+        SELECT
+          total_amount as amount,
+          0 as platform_fee,
+          LOWER(COALESCE(payment_mode, 'cash')) as method,
+          COALESCE(is_settled, true) as is_settled,
+          (end_time AT TIME ZONE 'Asia/Kolkata')::date as revenue_date
+        FROM table_sessions
+        WHERE status = 'completed'
+          AND (end_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
       )
-      SELECT 
+      SELECT
         COALESCE(SUM(amount), 0) as arena_revenue,
         COALESCE(SUM(CASE WHEN method = 'cash' THEN amount ELSE 0 END), 0) as cash_revenue,
-        COALESCE(SUM(CASE WHEN method = 'upi' THEN amount ELSE 0 END), 0) as upi_revenue,
-        COALESCE(SUM(CASE WHEN method = 'online' THEN amount ELSE 0 END), 0) as online_revenue,
+        COALESCE(SUM(CASE WHEN method IN ('online', 'razorpay', 'card', 'netbanking', 'wallet') THEN amount ELSE 0 END), 0) as online_revenue,
+        COALESCE(SUM(CASE WHEN method != 'cash' AND method NOT IN ('online', 'razorpay', 'card', 'netbanking', 'wallet') THEN amount ELSE 0 END), 0) as upi_revenue,
         COALESCE(SUM(platform_fee), 0) as total_fees,
         COALESCE(SUM(CASE WHEN method = 'cash' AND is_settled = false THEN amount ELSE 0 END), 0) as unsettled_cash
       FROM unified_revenue
@@ -235,28 +241,27 @@ router.get('/finance', authMiddleware, async (req, res) => {
         SUM(revenue) as revenue, 
         SUM(total_activities) as total_activities
       FROM (
-        -- Turf Bookings Revenue
         SELECT 
           f.facility_type as type,
           COALESCE(SUM(p.amount), 0) as revenue,
           COUNT(DISTINCT b.id) as total_activities
         FROM turfs f
-        LEFT JOIN slots s ON s.turf_id = f.id
-        LEFT JOIN bookings b ON b.slot_id = s.id AND b.status != 'cancelled'
-        LEFT JOIN payments p ON p.booking_id = b.id
-        WHERE s.date BETWEEN $1 AND $2
+        JOIN slots s ON s.turf_id = f.id
+        JOIN bookings b ON b.slot_id = s.id AND b.status NOT IN ('cancelled', 'rejected')
+        JOIN payments p ON p.booking_id = b.id
+        WHERE (p.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
         GROUP BY f.facility_type
         
         UNION ALL
         
-        -- Table Sessions Revenue
         SELECT 
           f.facility_type as type,
           COALESCE(SUM(ts.total_amount), 0) as revenue,
           COUNT(*) as total_activities
         FROM table_sessions ts
         JOIN turfs f ON ts.turf_id = f.id
-        WHERE ts.status = 'completed' AND ts.end_time::date BETWEEN $1 AND $2
+        WHERE ts.status = 'completed'
+          AND (ts.end_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
         GROUP BY f.facility_type
       ) combined
       GROUP BY type
@@ -269,16 +274,19 @@ router.get('/finance', authMiddleware, async (req, res) => {
         SELECT generate_series($1::date, $2::date, '1 day')::date AS d
       ),
       combined_daily AS (
-        SELECT s.date as d, p.amount 
+        SELECT (p.created_at AT TIME ZONE 'Asia/Kolkata')::date as d, p.amount
         FROM payments p
         JOIN bookings b ON b.id = p.booking_id
-        JOIN slots s ON s.id = b.slot_id
-        WHERE b.status != 'cancelled'
+        WHERE b.status NOT IN ('cancelled', 'rejected')
+          AND (p.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
         UNION ALL
-        SELECT end_time::date as d, total_amount as amount FROM table_sessions WHERE status = 'completed'
+        SELECT (end_time AT TIME ZONE 'Asia/Kolkata')::date as d, total_amount as amount
+        FROM table_sessions
+        WHERE status = 'completed'
+          AND (end_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
       )
       SELECT 
-        d.d as date,
+        to_char(d.d, 'Mon DD') as date_label,
         COALESCE(SUM(c.amount), 0) as amount
       FROM dates d
       LEFT JOIN combined_daily c ON c.d = d.d
@@ -290,16 +298,16 @@ router.get('/finance', authMiddleware, async (req, res) => {
     // 5. Advanced Metrics
     const advancedQuery = `
       SELECT 
-        (SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE expense_date::date BETWEEN $1 AND $2) as total_expenses,
-        (SELECT COALESCE(SUM(s.price), 0) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.status = 'cancelled' AND s.date BETWEEN $1 AND $2) as no_show_loss,
-        (SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.status = 'confirmed' AND s.date BETWEEN $1 AND $2) + (SELECT COUNT(*) FROM table_sessions WHERE status = 'completed' AND end_time::date BETWEEN $1 AND $2) as total_activities
+        (SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE expense_date::date BETWEEN $1::date AND $2::date) as total_expenses,
+        (SELECT COALESCE(SUM(s.price), 0) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.status IN ('cancelled', 'rejected') AND s.date BETWEEN $1::date AND $2::date) as no_show_loss,
+        (SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.status = 'confirmed' AND s.date BETWEEN $1::date AND $2::date) + (SELECT COUNT(*) FROM table_sessions WHERE status = 'completed' AND (end_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date) as total_activities
       FROM (SELECT 1) as dummy
     `;
     const advancedResult = await pool.query(advancedQuery, [effectiveStart, effectiveEnd]);
     const advData = advancedResult.rows[0];
 
     const trendData = trendResult.rows.map(r => ({
-      date: format(new Date(r.date), 'MMM dd'),
+      date: r.date_label,
       amount: Number(r.amount)
     }));
 
@@ -325,7 +333,7 @@ router.get('/finance', authMiddleware, async (req, res) => {
       facilities: facilityResult.rows.map(r => ({
         type: r.type,
         revenue: Number(r.revenue),
-        bookings: Number(r.bookings)
+        bookings: Number(r.total_activities || 0)
       })),
       trends: trendData
     });

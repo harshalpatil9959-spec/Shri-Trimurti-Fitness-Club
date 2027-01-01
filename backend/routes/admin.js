@@ -12,15 +12,16 @@ router.get('/stats', authMiddleware, async (req, res) => {
       if (cached) return res.json(cached);
     }
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const nowTimeIST = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false });
     const [total, todayBookings, todayRevenue, todaySessionRevenue, totalRevenue, totalSessionRevenue, upcoming] = await Promise.all([
-      pool.query("SELECT COUNT(*) FROM bookings WHERE status != 'cancelled'"),
-      pool.query("SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE s.date = $1 AND b.status != 'cancelled'", [today]),
-      pool.query("SELECT COALESCE(SUM(p.amount), 0) as total FROM payments p JOIN bookings b ON b.id = p.booking_id JOIN slots s ON s.id = b.slot_id WHERE s.date = $1 AND b.status != 'cancelled'", [today]),
-      pool.query("SELECT COALESCE(SUM(total_amount), 0) as total FROM table_sessions WHERE status = 'completed' AND end_time::date = $1", [today]),
-      pool.query("SELECT COALESCE(SUM(p.amount), 0) as total FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE b.status != 'cancelled'"),
+      pool.query("SELECT COUNT(*) FROM bookings WHERE status NOT IN ('cancelled', 'rejected')"),
+      pool.query("SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE s.date = $1 AND b.status NOT IN ('cancelled', 'rejected')", [today]),
+      pool.query("SELECT COALESCE(SUM(p.amount), 0) as total FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE (p.created_at AT TIME ZONE 'Asia/Kolkata')::date = $1::date AND b.status NOT IN ('cancelled', 'rejected')", [today]),
+      pool.query("SELECT COALESCE(SUM(total_amount), 0) as total FROM table_sessions WHERE status = 'completed' AND (end_time AT TIME ZONE 'Asia/Kolkata')::date = $1::date", [today]),
+      pool.query("SELECT COALESCE(SUM(p.amount), 0) as total FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE b.status NOT IN ('cancelled', 'rejected')"),
       pool.query("SELECT COALESCE(SUM(total_amount), 0) as total FROM table_sessions WHERE status = 'completed'"),
-      pool.query("SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.status = 'confirmed' AND (s.date > $1 OR (s.date = $1 AND s.end_time > $2))", [today, new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false })]),
+      pool.query("SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.status = 'confirmed' AND (s.date > $1 OR (s.date = $1 AND s.end_time > $2))", [today, nowTimeIST]),
     ]);
 
     const data = {
