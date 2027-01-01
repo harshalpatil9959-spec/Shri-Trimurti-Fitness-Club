@@ -181,7 +181,8 @@ router.get('/', authMiddleware, async (req, res) => {
 // GET /api/analytics/finance - Granular financial metrics
 router.get('/finance', authMiddleware, async (req, res) => {
   try {
-    const { startDate, endDate } = req.query;
+    const { startDate, endDate, granularity: rawGranularity } = req.query;
+    const granularity = ['day', 'month', 'year'].includes(rawGranularity) ? rawGranularity : 'day';
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const last30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const last30Str = last30.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -268,7 +269,7 @@ router.get('/finance', authMiddleware, async (req, res) => {
     `;
     const facilityResult = await pool.query(facilityQuery, [effectiveStart, effectiveEnd]);
 
-    // 4. Daily Trends (Bookings + Sessions)
+    // 4. Daily Trends (Bookings + Sessions + Expenses)
     const trendQuery = `
       WITH dates AS (
         SELECT generate_series($1::date, $2::date, '1 day')::date AS d
@@ -284,16 +285,88 @@ router.get('/finance', authMiddleware, async (req, res) => {
         FROM table_sessions
         WHERE status = 'completed'
           AND (end_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
+      ),
+      daily_expenses AS (
+        SELECT expense_date::date as d, SUM(amount) as amount
+        FROM expenses
+        WHERE expense_date::date BETWEEN $1::date AND $2::date
+        GROUP BY expense_date::date
       )
       SELECT 
         to_char(d.d, 'Mon DD') as date_label,
-        COALESCE(SUM(c.amount), 0) as amount
+        COALESCE(SUM(c.amount), 0) as amount,
+        COALESCE(MAX(e.amount), 0) as expenses
       FROM dates d
       LEFT JOIN combined_daily c ON c.d = d.d
+      LEFT JOIN daily_expenses e ON e.d = d.d
       GROUP BY d.d
       ORDER BY d.d
     `;
     const trendResult = await pool.query(trendQuery, [effectiveStart, effectiveEnd]);
+
+    // 4b. Period Breakdown (day | month | year) with Revenue, Expenses, Net Profit
+    const truncUnit = granularity; // safe: validated against ['day', 'month', 'year']
+    const stepInterval = granularity === 'year' ? '1 year' : granularity === 'month' ? '1 month' : '1 day';
+    const keyFormat = granularity === 'year' ? 'YYYY' : granularity === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD';
+    const labelFormat = granularity === 'year' ? 'YYYY' : granularity === 'month' ? 'Mon YYYY' : 'Mon DD';
+
+    const breakdownQuery = `
+      WITH raw_rev AS (
+        SELECT (p.created_at AT TIME ZONE 'Asia/Kolkata')::date as d, p.amount
+        FROM payments p
+        JOIN bookings b ON b.id = p.booking_id
+        WHERE b.status NOT IN ('cancelled', 'rejected')
+          AND (p.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
+        UNION ALL
+        SELECT (end_time AT TIME ZONE 'Asia/Kolkata')::date as d, total_amount as amount
+        FROM table_sessions
+        WHERE status = 'completed'
+          AND (end_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
+      ),
+      raw_exp AS (
+        SELECT expense_date::date as d, amount
+        FROM expenses
+        WHERE expense_date::date BETWEEN $1::date AND $2::date
+      ),
+      bounds AS (
+        SELECT
+          CASE
+            WHEN '${granularity}' = 'year' THEN COALESCE(
+              LEAST(
+                (SELECT date_trunc('year', MIN(d)) FROM raw_rev),
+                (SELECT date_trunc('year', MIN(d)) FROM raw_exp)
+              ),
+              date_trunc('year', $2::date)
+            )
+            ELSE date_trunc('${truncUnit}', $1::date)
+          END as start_p,
+          date_trunc('${truncUnit}', $2::date) as end_p
+      ),
+      periods AS (
+        SELECT generate_series(bounds.start_p, bounds.end_p, '${stepInterval}'::interval)::date as p
+        FROM bounds
+      ),
+      rev_by_p AS (
+        SELECT date_trunc('${truncUnit}', d)::date as p, SUM(amount) as revenue
+        FROM raw_rev
+        GROUP BY 1
+      ),
+      exp_by_p AS (
+        SELECT date_trunc('${truncUnit}', d)::date as p, SUM(amount) as expenses
+        FROM raw_exp
+        GROUP BY 1
+      )
+      SELECT
+        to_char(periods.p, '${keyFormat}') as period_key,
+        to_char(periods.p, '${labelFormat}') as label,
+        COALESCE(rev_by_p.revenue, 0) as revenue,
+        COALESCE(exp_by_p.expenses, 0) as expenses
+      FROM periods
+      LEFT JOIN rev_by_p ON rev_by_p.p = periods.p
+      LEFT JOIN exp_by_p ON exp_by_p.p = periods.p
+      ORDER BY periods.p
+    `;
+    const breakdownResult = await pool.query(breakdownQuery, [effectiveStart, effectiveEnd]);
 
     // 5. Advanced Metrics
     const advancedQuery = `
@@ -306,10 +379,31 @@ router.get('/finance', authMiddleware, async (req, res) => {
     const advancedResult = await pool.query(advancedQuery, [effectiveStart, effectiveEnd]);
     const advData = advancedResult.rows[0];
 
-    const trendData = trendResult.rows.map(r => ({
-      date: r.date_label,
-      amount: Number(r.amount)
-    }));
+    const trendData = trendResult.rows.map(r => {
+      const revenue = Number(r.amount);
+      const expenses = Number(r.expenses || 0);
+      return {
+        date: r.date_label,
+        amount: revenue,
+        expenses,
+        netProfit: revenue - expenses,
+      };
+    });
+
+    const breakdownData = breakdownResult.rows.map(r => {
+      const revenue = Number(r.revenue);
+      const expenses = Number(r.expenses);
+      const netProfit = revenue - expenses;
+      const marginPct = revenue > 0 ? Number(((netProfit / revenue) * 100).toFixed(1)) : 0;
+      return {
+        periodKey: r.period_key,
+        label: r.label,
+        revenue,
+        expenses,
+        netProfit,
+        marginPct,
+      };
+    });
 
     const arenaRevenue = Number(splitData.arena_revenue);
     const platformFees = Number(splitData.total_fees); // Collected separately as surcharge
@@ -317,6 +411,7 @@ router.get('/finance', authMiddleware, async (req, res) => {
     const netProfit = arenaRevenue - totalExpenses; // Fees are not deducted from arena's share
     
     res.json({
+      granularity,
       summary: {
         totalRevenue: arenaRevenue, // The "Turf Price" revenue
         netProfit,
@@ -335,7 +430,8 @@ router.get('/finance', authMiddleware, async (req, res) => {
         revenue: Number(r.revenue),
         bookings: Number(r.total_activities || 0)
       })),
-      trends: trendData
+      trends: trendData,
+      breakdown: breakdownData
     });
 
   } catch (err) {

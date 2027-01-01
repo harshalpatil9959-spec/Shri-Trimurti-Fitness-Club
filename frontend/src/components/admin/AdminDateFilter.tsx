@@ -16,6 +16,7 @@ const RANGE_LABELS: Record<string, string> = {
   week: "Last 7 Days",
   month: "This Month",
   year: "This Year",
+  all: "All Time",
   custom: "Custom Range",
 };
 
@@ -47,6 +48,9 @@ export function AdminDateFilter({ onFilterChange }: AdminDateFilterProps) {
         break;
       case "year":
         start = startOfYear(now);
+        break;
+      case "all":
+        start = new Date(2020, 0, 1);
         break;
       case "custom":
         return;
@@ -101,6 +105,7 @@ export function AdminDateFilter({ onFilterChange }: AdminDateFilterProps) {
               <SelectItem value="week">Last 7 Days</SelectItem>
               <SelectItem value="month">This Month</SelectItem>
               <SelectItem value="year">This Year</SelectItem>
+              <SelectItem value="all">All Time</SelectItem>
               <SelectItem value="custom">Custom Range</SelectItem>
             </SelectContent>
           </Select>

@@ -20,7 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { format, startOfMonth } from "date-fns";
+import { format, startOfMonth, subMonths } from "date-fns";
 import { AdminDateFilter } from "@/components/admin/AdminDateFilter";
 import { AdminPageHeader } from "@/components/admin/AdminPrimitives";
 import { cn } from "@/lib/utils";
@@ -40,6 +40,16 @@ export default function AdminFinance() {
     start: format(startOfMonth(new Date()), "yyyy-MM-dd"),
     end: format(new Date(), "yyyy-MM-dd")
   });
+  const [granularity, setGranularity] = useState<"day" | "month" | "year">("day");
+  const [breakdown, setBreakdown] = useState<Array<{
+    periodKey: string;
+    label: string;
+    revenue: number;
+    expenses: number;
+    netProfit: number;
+    marginPct: number;
+  }>>([]);
+  const [loadingBreakdown, setLoadingBreakdown] = useState(false);
   
   // Expense Modal State
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
@@ -54,11 +64,14 @@ export default function AdminFinance() {
     setLoading(true);
     try {
       const [finRes, expRes] = await Promise.all([
-        api.get(`/analytics/finance?startDate=${start}&endDate=${end}`),
+        api.get(`/analytics/finance?startDate=${start}&endDate=${end}&granularity=day`),
         api.get(`/expenses?startDate=${start}&endDate=${end}`)
       ]);
       setData(finRes.data || {});
       setExpenses(Array.isArray(expRes.data) ? expRes.data : []);
+      if (granularity === "day") {
+        setBreakdown(Array.isArray(finRes.data?.breakdown) ? finRes.data.breakdown : []);
+      }
     } catch (e) {
       console.error("Failed to fetch finance data", e);
       toast.error("Failed to sync financial data");
@@ -70,6 +83,40 @@ export default function AdminFinance() {
   useEffect(() => {
     fetchFinance();
   }, [dates.start, dates.end]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadBreakdown = async () => {
+      if (granularity === "day") {
+        if (Array.isArray(data?.breakdown)) {
+          setBreakdown(data.breakdown);
+        }
+        return;
+      }
+      setLoadingBreakdown(true);
+      try {
+        const todayStr = format(new Date(), "yyyy-MM-dd");
+        const startStr =
+          granularity === "month"
+            ? format(startOfMonth(subMonths(new Date(), 11)), "yyyy-MM-dd")
+            : "2020-01-01";
+        const res = await api.get(
+          `/analytics/finance?startDate=${startStr}&endDate=${todayStr}&granularity=${granularity}`
+        );
+        if (!cancelled) {
+          setBreakdown(Array.isArray(res.data?.breakdown) ? res.data.breakdown : []);
+        }
+      } catch {
+        if (!cancelled) toast.error("Failed to load period breakdown");
+      } finally {
+        if (!cancelled) setLoadingBreakdown(false);
+      }
+    };
+    loadBreakdown();
+    return () => {
+      cancelled = true;
+    };
+  }, [granularity, data]);
 
   const handleAddExpense = async () => {
     if (!expenseCategory || !expenseAmount) return toast.error("Please fill required fields");
@@ -123,7 +170,16 @@ export default function AdminFinance() {
       ["Cash in Hand", summary.cash],
       ["Unsettled Cash (Today)", summary.unsettledCash],
       ["Pending Dues", summary.pendingDues],
-      ["Revenue Loss (No-Shows)", summary.noShowLoss]
+      ["Revenue Loss (No-Shows)", summary.noShowLoss],
+      [],
+      [`${granularity.toUpperCase()}-WISE BREAKDOWN`, "Revenue", "Expenses", "Net Profit", "Margin %"],
+      ...breakdown.map((row) => [
+        row.label,
+        row.revenue,
+        row.expenses,
+        row.netProfit,
+        `${row.marginPct}%`
+      ])
     ].map(row => row.join(",")).join("\n");
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -310,32 +366,69 @@ export default function AdminFinance() {
         {/* Charts Row */}
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="lg:col-span-2 bg-card/40 border-border/50">
-            <CardHeader>
-              <CardTitle className="text-lg flex items-center gap-2">
-                <TrendingUp className="w-5 h-5 text-primary" />
-                14-Day Revenue Trend
-              </CardTitle>
-              <CardDescription>Daily income across all sports.</CardDescription>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <CardTitle className="text-lg flex items-center gap-2">
+                  <TrendingUp className="w-5 h-5 text-primary" />
+                  {granularity === "day"
+                    ? "Day-wise Revenue & Profit"
+                    : granularity === "month"
+                      ? "Month-wise Revenue & Profit"
+                      : "Year-wise Revenue & Profit"}
+                </CardTitle>
+                <CardDescription>
+                  {granularity === "day"
+                    ? "Daily income vs. net profit for the selected range."
+                    : granularity === "month"
+                      ? "Trailing 12-month revenue, expenses, and net profit."
+                      : "Annual revenue and net profit across all recorded years."}
+                </CardDescription>
+              </div>
+              <div
+                role="tablist"
+                aria-label="Breakdown Granularity"
+                className="inline-flex rounded-lg border border-border bg-muted/40 p-1 self-start"
+              >
+                {(["day", "month", "year"] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    role="tab"
+                    aria-selected={granularity === g}
+                    onClick={() => setGranularity(g)}
+                    className={cn(
+                      "px-3 py-1.5 text-xs font-semibold rounded-md transition-colors capitalize",
+                      granularity === g
+                        ? "bg-primary text-primary-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {g === "day" ? "Day-wise" : g === "month" ? "Month-wise" : "Year-wise"}
+                  </button>
+                ))}
+              </div>
             </CardHeader>
             <CardContent className="h-[300px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={trends}>
-                  <defs>
-                     <linearGradient id="colorAmount" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3}/>
-                      <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0}/>
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{fill: 'currentColor', opacity: 0.5, fontSize: 12}} />
-                  <YAxis axisLine={false} tickLine={false} tick={{fill: 'currentColor', opacity: 0.5, fontSize: 12}} />
-                  <Tooltip 
-                    contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
-                    itemStyle={{ color: 'hsl(var(--primary))' }}
-                  />
-                  <Area type="monotone" dataKey="amount" stroke="hsl(var(--primary))" fillOpacity={1} fill="url(#colorAmount)" strokeWidth={2} />
-                </AreaChart>
-              </ResponsiveContainer>
+              {loadingBreakdown ? (
+                <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
+                  Loading {granularity}-wise breakdown...
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={breakdown}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                    <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: 'currentColor', opacity: 0.6, fontSize: 12 }} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fill: 'currentColor', opacity: 0.6, fontSize: 12 }} />
+                    <Tooltip
+                      contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
+                      formatter={(value: number, name: string) => [`₹${Number(value).toLocaleString("en-IN")}`, name]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 12 }} />
+                    <Bar dataKey="revenue" name="Revenue" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="netProfit" name="Net Profit" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
             </CardContent>
           </Card>
 
@@ -364,6 +457,70 @@ export default function AdminFinance() {
             </CardContent>
           </Card>
         </div>
+
+        {/* Period Breakdown Table (Day / Month / Year) */}
+        <Card className="bg-card/40 border-border/50">
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="text-lg">
+                {granularity === "day"
+                  ? "Day-wise Revenue & Profit Ledger"
+                  : granularity === "month"
+                    ? "Month-wise Revenue & Profit Ledger"
+                    : "Year-wise Revenue & Profit Ledger"}
+              </CardTitle>
+              <CardDescription>
+                Exact revenue, operating expenses, net profit, and margin per period.
+              </CardDescription>
+            </div>
+            <Badge variant="outline" className="capitalize">
+              {breakdown.length} {granularity}{breakdown.length === 1 ? "" : "s"}
+            </Badge>
+          </CardHeader>
+          <CardContent>
+            {breakdown.length === 0 ? (
+              <p className="text-xs text-muted-foreground py-6 text-center">No financial records for this period.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
+                      <th className="py-2.5 pr-4 font-semibold">Period</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Revenue</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Expenses</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Net Profit</th>
+                      <th className="py-2.5 pl-4 font-semibold text-right">Margin</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {breakdown.map((row) => (
+                      <tr key={row.periodKey} className="hover:bg-muted/20 transition-colors">
+                        <td className="py-2.5 pr-4 font-medium text-foreground whitespace-nowrap">{row.label}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-foreground">
+                          ₹{row.revenue.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-muted-foreground">
+                          ₹{row.expenses.toLocaleString("en-IN")}
+                        </td>
+                        <td
+                          className={cn(
+                            "py-2.5 px-4 text-right font-mono font-semibold tabular-nums",
+                            row.netProfit >= 0 ? "text-emerald-400" : "text-red-400"
+                          )}
+                        >
+                          {row.netProfit < 0 ? "-" : ""}₹{Math.abs(row.netProfit).toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2.5 pl-4 text-right font-mono tabular-nums text-muted-foreground">
+                          {row.revenue > 0 ? `${row.marginPct}%` : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Expenses & Facility Performance */}
         <div className="grid gap-6 lg:grid-cols-2">
