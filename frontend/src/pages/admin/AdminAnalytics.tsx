@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { IndianRupee, TrendingUp, Users, Calendar, Clock, Activity, Sparkles, MessageSquare, RefreshCw, Send, CheckCircle2, ChevronDown, ChevronUp, Search } from "lucide-react";
+import { IndianRupee, TrendingUp, Users, Calendar, Clock, Activity, Sparkles, MessageSquare, RefreshCw, Send, CheckCircle2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area, Legend, PieChart, Pie, Cell } from "recharts";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -32,18 +32,25 @@ export default function AdminAnalytics() {
   const [showHistory, setShowHistory] = useState(false);
   const [playerDir, setPlayerDir] = useState<any[]>([]);
   const [playerSearch, setPlayerSearch] = useState("");
+  const [playerPage, setPlayerPage] = useState(1);
+  const [playerTotalPages, setPlayerTotalPages] = useState(1);
+  const [playerTotalCount, setPlayerTotalCount] = useState(0);
   const [loadingPlayers, setLoadingPlayers] = useState(false);
   const [statsTarget, setStatsTarget] = useState<{ phone: string; name: string } | null>(null);
 
-  const fetchPlayerDirectory = useCallback(async (q = "") => {
+  const fetchPlayerDirectory = useCallback(async (q = "", targetPage = 1) => {
     setLoadingPlayers(true);
     try {
       const res = await api.get("/admin/customers", {
-        params: { search: q.trim(), sort: "bookings", limit: 15 },
+        params: { search: q.trim(), sort: "bookings", page: targetPage, limit: 10 },
       });
       setPlayerDir(Array.isArray(res.data?.customers) ? res.data.customers : []);
+      setPlayerTotalPages(res.data?.pagination?.totalPages || 1);
+      setPlayerTotalCount(res.data?.pagination?.total || 0);
     } catch {
       setPlayerDir([]);
+      setPlayerTotalPages(1);
+      setPlayerTotalCount(0);
     } finally {
       setLoadingPlayers(false);
     }
@@ -51,10 +58,10 @@ export default function AdminAnalytics() {
 
   useEffect(() => {
     const t = setTimeout(() => {
-      fetchPlayerDirectory(playerSearch);
+      fetchPlayerDirectory(playerSearch, playerPage);
     }, 250);
     return () => clearTimeout(t);
-  }, [playerSearch, fetchPlayerDirectory]);
+  }, [playerSearch, playerPage, fetchPlayerDirectory]);
 
   const fetchSummaries = useCallback(async () => {
     try {
@@ -383,7 +390,10 @@ export default function AdminAnalytics() {
             <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
             <Input
               value={playerSearch}
-              onChange={(e) => setPlayerSearch(e.target.value)}
+              onChange={(e) => {
+                setPlayerSearch(e.target.value);
+                setPlayerPage(1);
+              }}
               placeholder="Search name or phone..."
               className="pl-9 h-9 text-xs"
             />
@@ -435,6 +445,38 @@ export default function AdminAnalytics() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {playerTotalCount > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-border text-xs text-muted-foreground">
+            <span>
+              Showing {playerDir.length} of {playerTotalCount} players (Page {playerPage} of {playerTotalPages})
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={playerPage <= 1 || loadingPlayers}
+                onClick={() => setPlayerPage((p) => Math.max(1, p - 1))}
+                className="h-8 px-2.5 text-xs gap-1"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Prev
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={playerPage >= playerTotalPages || loadingPlayers}
+                onClick={() => setPlayerPage((p) => Math.min(playerTotalPages, p + 1))}
+                className="h-8 px-2.5 text-xs gap-1"
+              >
+                Next
+                <ChevronRight className="w-3.5 h-3.5" />
+              </Button>
+            </div>
           </div>
         )}
       </div>
