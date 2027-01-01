@@ -17,6 +17,7 @@ import {
   Search,
   ShieldCheck,
   Ticket,
+  Trophy,
 } from "lucide-react";
 import { toast } from "sonner";
 import { QRCodeSVG } from "qrcode.react";
@@ -60,6 +61,7 @@ export default function MyBookings() {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<{ active: any[]; history: any[] } | null>(null);
   const [loyalty, setLoyalty] = useState<any | null>(null);
+  const [playerStats, setPlayerStats] = useState<any | null>(null);
   const [searched, setSearched] = useState(false);
   const [selectedPass, setSelectedPass] = useState<any | null>(null);
 
@@ -70,12 +72,14 @@ export default function MyBookings() {
     setLoading(true);
     setFetchError(null);
     try {
-      const [bookingsRes, loyaltyRes] = await Promise.all([
+      const [bookingsRes, loyaltyRes, statsRes] = await Promise.all([
         api.get(`/bookings/my-bookings/${cleanPhone}`),
         api.get(`/loyalty/status/${cleanPhone}`).catch(() => null),
+        api.get(`/bookings/player-stats`, { params: { phone: cleanPhone } }).catch(() => null),
       ]);
       setData(bookingsRes.data);
       setLoyalty(loyaltyRes?.data || null);
+      setPlayerStats(statsRes?.data || null);
       setSearched(true);
       try {
         localStorage.setItem("trimurti_player_phone", cleanPhone);
@@ -450,6 +454,78 @@ export default function MyBookings() {
                   <span className="font-mono font-semibold text-white">
                     {loyalty.progress_pct}%
                   </span>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Player Turf Stats */}
+          {searched && playerStats && playerStats.summary?.totalBookings > 0 && (
+            <section
+              aria-label="Your Turf Stats"
+              className="rounded-2xl border border-border bg-card p-5 sm:p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-heading text-sm font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
+                  <Trophy className="h-4 w-4 text-primary" />
+                  Your Turf Stats
+                </h2>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {playerStats.summary.totalBookings} match{playerStats.summary.totalBookings === 1 ? "" : "es"} • {playerStats.summary.totalHours}h played
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
+                    Total Matches
+                  </span>
+                  <span className="font-heading text-lg font-bold text-foreground tabular-nums">
+                    {playerStats.summary.totalBookings}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground block">
+                    {playerStats.summary.totalHours} hrs on turf
+                  </span>
+                </div>
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
+                    Favourite Sport
+                  </span>
+                  <span className="font-heading text-base font-bold text-foreground capitalize block truncate">
+                    {playerStats.bySport?.[0]?.sport || "—"}
+                  </span>
+                  {playerStats.bySport?.[0] && (
+                    <span className="text-[11px] text-muted-foreground block">
+                      {playerStats.bySport[0].count} booking{playerStats.bySport[0].count === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </div>
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
+                    Usual Time Slot
+                  </span>
+                  <span className="font-heading text-sm font-bold text-foreground block tabular-nums">
+                    {playerStats.frequentSlots?.[0]
+                      ? `${formatTime12Hour(playerStats.frequentSlots[0].startTime)} – ${formatTime12Hour(playerStats.frequentSlots[0].endTime)}`
+                      : "—"}
+                  </span>
+                  {playerStats.frequentSlots?.[0] && (
+                    <span className="text-[11px] text-muted-foreground block">
+                      Booked {playerStats.frequentSlots[0].count}x
+                    </span>
+                  )}
+                </div>
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
+                    Favourite Day
+                  </span>
+                  <span className="font-heading text-base font-bold text-foreground block">
+                    {playerStats.favouriteDay?.dayName || "—"}
+                  </span>
+                  {playerStats.favouriteDay && (
+                    <span className="text-[11px] text-muted-foreground block">
+                      {playerStats.favouriteDay.pct}% of matches
+                    </span>
+                  )}
                 </div>
               </div>
             </section>

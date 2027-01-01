@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
-import { IndianRupee, TrendingUp, Users, Calendar, Clock, Activity, Sparkles, MessageSquare, RefreshCw, Send, CheckCircle2, ChevronDown, ChevronUp } from "lucide-react";
+import { IndianRupee, TrendingUp, Users, Calendar, Clock, Activity, Sparkles, MessageSquare, RefreshCw, Send, CheckCircle2, ChevronDown, ChevronUp, Search } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area, Legend, PieChart, Pie, Cell } from "recharts";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import api from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, formatTime12Hour } from "@/lib/utils";
 import { AdminPageHeader } from "@/components/admin/AdminPrimitives";
+import { PlayerStatsModal } from "@/components/admin/PlayerStatsModal";
 
 const SPORT_COLORS: Record<string, string> = {
   cricket: "hsl(142 56% 31%)",
@@ -28,6 +30,31 @@ export default function AdminAnalytics() {
   const [weeklySummaries, setWeeklySummaries] = useState<any[]>([]);
   const [generatingSummary, setGeneratingSummary] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [playerDir, setPlayerDir] = useState<any[]>([]);
+  const [playerSearch, setPlayerSearch] = useState("");
+  const [loadingPlayers, setLoadingPlayers] = useState(false);
+  const [statsTarget, setStatsTarget] = useState<{ phone: string; name: string } | null>(null);
+
+  const fetchPlayerDirectory = useCallback(async (q = "") => {
+    setLoadingPlayers(true);
+    try {
+      const res = await api.get("/admin/customers", {
+        params: { search: q.trim(), sort: "bookings", limit: 15 },
+      });
+      setPlayerDir(Array.isArray(res.data?.customers) ? res.data.customers : []);
+    } catch {
+      setPlayerDir([]);
+    } finally {
+      setLoadingPlayers(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      fetchPlayerDirectory(playerSearch);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [playerSearch, fetchPlayerDirectory]);
 
   const fetchSummaries = useCallback(async () => {
     try {
@@ -268,7 +295,12 @@ export default function AdminAnalytics() {
           {data.topCustomers.length > 0 ? (
             <div className="space-y-2">
               {data.topCustomers.map((c: any, i: number) => (
-                <div key={i} className="flex items-center justify-between bg-muted/30 px-3 py-2.5 rounded-lg">
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => c.phone && setStatsTarget({ phone: c.phone, name: c.name })}
+                  className="w-full text-left flex items-center justify-between bg-muted/30 hover:bg-muted/60 px-3 py-2.5 rounded-lg transition-colors"
+                >
                   <div className="flex items-center gap-3">
                     <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${i < 3 ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"}`}>
                       {i + 1}
@@ -279,7 +311,7 @@ export default function AdminAnalytics() {
                     </div>
                   </div>
                   <span className="font-bold text-primary text-sm">₹{c.spent.toLocaleString()}</span>
-                </div>
+                </button>
               ))}
             </div>
           ) : (
@@ -334,8 +366,86 @@ export default function AdminAnalytics() {
           )}
         </div>
       </div>
+
+      {/* Player Insights Directory */}
+      <div className="rounded-xl bg-card border border-border p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-heading font-semibold text-foreground flex items-center gap-2">
+              <Users className="w-4 h-4 text-primary" />
+              Player Booking Insights
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Click any player to view their sport breakdown, frequent slots, and favourite day.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+            <Input
+              value={playerSearch}
+              onChange={(e) => setPlayerSearch(e.target.value)}
+              placeholder="Search name or phone..."
+              className="pl-9 h-9 text-xs"
+            />
+          </div>
+        </div>
+
+        {loadingPlayers ? (
+          <div className="py-8 text-center text-xs text-muted-foreground">Loading player stats...</div>
+        ) : playerDir.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted-foreground">No matching players found.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-border text-left uppercase tracking-wider text-muted-foreground">
+                  <th className="py-2 pr-3 font-semibold">Player</th>
+                  <th className="py-2 px-3 font-semibold text-right">Bookings</th>
+                  <th className="py-2 px-3 font-semibold">Fav Sport</th>
+                  <th className="py-2 px-3 font-semibold">Frequent Slot</th>
+                  <th className="py-2 px-3 font-semibold">Fav Day</th>
+                  <th className="py-2 pl-3 font-semibold text-right">Spent</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/50">
+                {playerDir.map((p) => {
+                  const [st, et] = String(p.frequentSlot || "").split("-");
+                  const slotLabel = st && et ? `${formatTime12Hour(st)} – ${formatTime12Hour(et)}` : "—";
+                  return (
+                    <tr
+                      key={p.phone}
+                      onClick={() => setStatsTarget({ phone: p.phone, name: p.name })}
+                      className="cursor-pointer hover:bg-muted/30 transition-colors"
+                    >
+                      <td className="py-2.5 pr-3">
+                        <p className="font-semibold text-foreground">{p.name}</p>
+                        <p className="font-mono text-[11px] text-muted-foreground">{p.phone}</p>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-foreground tabular-nums">
+                        {p.totalBookings}
+                      </td>
+                      <td className="py-2.5 px-3 capitalize text-foreground">{p.favouriteSport || "—"}</td>
+                      <td className="py-2.5 px-3 text-muted-foreground whitespace-nowrap">{slotLabel}</td>
+                      <td className="py-2.5 px-3 text-foreground">{p.favouriteDay || "—"}</td>
+                      <td className="py-2.5 pl-3 text-right font-mono font-semibold text-primary tabular-nums">
+                        ₹{Number(p.totalSpent || 0).toLocaleString("en-IN")}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   )}
+
+  <PlayerStatsModal
+    phone={statsTarget?.phone || null}
+    customerName={statsTarget?.name}
+    onClose={() => setStatsTarget(null)}
+  />
 </div>
   );
 }

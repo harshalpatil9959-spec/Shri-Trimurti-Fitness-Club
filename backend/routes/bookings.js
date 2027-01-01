@@ -1944,4 +1944,28 @@ async function handleDailyDigestTrigger(req, res) {
 router.get('/admin/daily-digest', handleDailyDigestTrigger);
 router.post('/admin/daily-digest', handleDailyDigestTrigger);
 
+// Public: Player booking stats by 10-digit mobile number (for /my-bookings)
+router.get('/player-stats', async (req, res) => {
+  try {
+    const playerStatsService = require('../services/playerStatsService');
+    const stats = await playerStatsService.getPlayerStatsByPhone(req.query.phone || '');
+    if (!stats) {
+      return res.status(400).json({ error: 'Valid 10-digit phone number required' });
+    }
+    return res.json({
+      summary: {
+        totalBookings: stats.summary.totalBookings,
+        totalHours: stats.summary.totalHours,
+        lastBookingDate: stats.summary.lastBookingDate,
+      },
+      bySport: stats.bySport,
+      frequentSlots: stats.frequentSlots,
+      favouriteDay: stats.favouriteDay,
+    });
+  } catch (err) {
+    console.error('[PLAYER STATS ERROR]', err);
+    return res.status(500).json({ error: 'Failed to load player stats' });
+  }
+});
+
 module.exports = router;

@@ -4,6 +4,7 @@ const pool = require('../config/db');
 const authMiddleware = require('../middleware/auth');
 const cache = require('../config/cache');
 const { normalizeTo10Digits } = require('../utils/phone');
+const playerStatsService = require('../services/playerStatsService');
 
 router.get('/stats', authMiddleware, async (req, res) => {
   try {
@@ -202,15 +203,54 @@ router.get('/customer-lookup', authMiddleware, async (req, res) => {
     }
 
     const customer = result.rows[0];
+    let favouriteSport = null;
+    let frequentSlot = null;
+    try {
+      const stats = await playerStatsService.getPlayerStatsByPhone(phone10);
+      if (stats?.bySport?.length > 0) favouriteSport = stats.bySport[0].sport;
+      if (stats?.frequentSlots?.length > 0) {
+        const s = stats.frequentSlots[0];
+        frequentSlot = `${s.startTime}-${s.endTime}`;
+      }
+    } catch {}
+
     return res.json({
       found: true,
       name: customer.name || '',
       phone: phone10,
       totalBookings: customer.total_bookings || 0,
+      favouriteSport,
+      frequentSlot,
     });
   } catch (err) {
     console.error('[CUSTOMER LOOKUP ERROR]', err);
     return res.status(500).json({ error: 'Failed to lookup customer' });
+  }
+});
+
+// Admin: Searchable customer directory with sport, slot & day preferences
+router.get('/customers', authMiddleware, async (req, res) => {
+  try {
+    const { search = '', sort = 'bookings', page = 1, limit = 20 } = req.query;
+    const data = await playerStatsService.getAdminCustomerDirectory({ search, sort, page, limit });
+    return res.json(data);
+  } catch (err) {
+    console.error('[ADMIN CUSTOMERS DIRECTORY ERROR]', err);
+    return res.status(500).json({ error: 'Failed to load customer stats directory' });
+  }
+});
+
+// Admin: Detailed booking stats for a single customer by phone
+router.get('/customers/:phone/stats', authMiddleware, async (req, res) => {
+  try {
+    const stats = await playerStatsService.getPlayerStatsByPhone(req.params.phone);
+    if (!stats) {
+      return res.status(400).json({ error: 'Valid 10-digit phone number required' });
+    }
+    return res.json(stats);
+  } catch (err) {
+    console.error('[ADMIN CUSTOMER STATS ERROR]', err);
+    return res.status(500).json({ error: 'Failed to load customer stats' });
   }
 });
 
