@@ -198,6 +198,9 @@ server.listen(PORT, async () => {
     await pool.query(`ALTER TABLE whatsapp_logs ADD COLUMN IF NOT EXISTS purpose TEXT`);
     await pool.query(`ALTER TABLE whatsapp_logs ADD COLUMN IF NOT EXISTS params JSONB`);
     await pool.query(`ALTER TABLE whatsapp_logs ADD COLUMN IF NOT EXISTS error_message TEXT`);
+    await pool.query(`ALTER TABLE whatsapp_logs ADD COLUMN IF NOT EXISTS retry_count INT DEFAULT 0`);
+    await pool.query(`ALTER TABLE whatsapp_logs ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ`);
+    await pool.query(`ALTER TABLE whatsapp_logs ADD COLUMN IF NOT EXISTS admin_notified BOOLEAN DEFAULT false`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_wamid ON whatsapp_logs(wamid)`).catch(() => {});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_whatsapp_logs_created_at ON whatsapp_logs(created_at DESC)`).catch(() => {});
 
@@ -404,6 +407,11 @@ server.listen(PORT, async () => {
     // Initialize in-memory Matchday Reminder & Review Collector scheduler (0 periodic DB polling)
     const notificationScheduler = require('./services/notificationScheduler');
     notificationScheduler.initScheduler();
+
+    const whatsappService = require('./services/whatsapp');
+    setInterval(() => {
+      whatsappService.processRetryQueue().catch(() => {});
+    }, 60 * 1000);
   } catch (err) {
     console.error('[MIGRATION] Staff schema error (non-fatal):', err.message);
   }

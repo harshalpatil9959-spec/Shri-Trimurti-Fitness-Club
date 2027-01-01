@@ -1,6 +1,6 @@
 const axios = require('axios');
 const pool = require('../config/db');
-const { toWhatsAppPhone } = require('../utils/phone');
+const { toWhatsAppPhone, getAdminNotificationPhones, normalizeTo10Digits } = require('../utils/phone');
 const settingsService = require('./settingsService');
 
 /**
@@ -365,14 +365,34 @@ async function sendWhatsAppMessage({
     return { success: true, data: response.data };
   } catch (error) {
     const errorData = error.response ? error.response.data : { message: error.message };
+    const errCode = errorData?.error?.code ? String(errorData.error.code) : '';
     const errText = errorData?.error?.error_data?.details || errorData?.error?.message || errorData?.message || 'WhatsApp API error';
+    const storedErr = (errCode ? `[${errCode}] ${errText}` : String(errText)).slice(0, 500);
     console.error(`WhatsApp API Error [${template_name} to ${formattedPhone}]:`, JSON.stringify(errorData));
+
+    const canRetry = isRetryableMetaError(errCode, errText);
 
     if (logId) {
       await pool.query(
-        `UPDATE whatsapp_logs SET status = 'failed', error_message = $1, response = $2 WHERE id = $3`,
-        [String(errText).slice(0, 500), JSON.stringify(errorData), logId]
+        `UPDATE whatsapp_logs
+         SET status = 'failed',
+             error_message = $1,
+             response = $2,
+             next_retry_at = CASE WHEN $4 THEN NOW() + interval '2 minutes' ELSE NULL END
+         WHERE id = $3`,
+        [storedErr, JSON.stringify(errorData), logId, canRetry]
       );
+
+      if (!canRetry) {
+        notifyAdminOfWhatsAppFailure({
+          logId,
+          phone: formattedPhone,
+          recipientName,
+          templateName: template_name,
+          purpose: resolvedPurpose,
+          errorMessage: storedErr,
+        }).catch(() => {});
+      }
     }
     return { success: false, error: errorData };
   }
@@ -959,10 +979,126 @@ Please arrive 15 minutes before your new slot. Your existing QR Entry Pass remai
   });
 }
 
+const RETRYABLE_META_CODES = new Set(['130429', '131000', '131016']);
+
+function isRetryableMetaError(code, message = '') {
+  if (code && RETRYABLE_META_CODES.has(String(code))) return true;
+  const lower = String(message || '').toLowerCase();
+  return (
+    lower.includes('timeout') ||
+    lower.includes('etimedout') ||
+    lower.includes('econnreset') ||
+    lower.includes('eai_again') ||
+    lower.includes('socket hang up') ||
+    lower.includes('rate limit') ||
+    lower.includes('temporarily unavailable')
+  );
+}
+
+async function notifyAdminOfWhatsAppFailure({
+  logId,
+  phone,
+  recipientName,
+  templateName,
+  purpose,
+  errorMessage,
+}) {
+  try {
+    const adminPhones = getAdminNotificationPhones();
+    if (!adminPhones || adminPhones.length === 0) return;
+
+    const target10 = normalizeTo10Digits(phone);
+    const isRecipientAdmin = adminPhones.some((ap) => normalizeTo10Digits(ap) === target10);
+    if (isRecipientAdmin) return; // Never trigger alert loops on admin numbers
+
+    if (logId) {
+      const claim = await pool.query(
+        `UPDATE whatsapp_logs
+         SET admin_notified = true
+         WHERE id = $1 AND COALESCE(admin_notified, false) = false
+         RETURNING id`,
+        [logId]
+      );
+      if (claim.rows.length === 0) return;
+    }
+
+    const label = purpose || getTemplatePurpose(templateName);
+    const alertText =
+`⚠️ *WHATSAPP DELIVERY FAILED*
+
+👤 *Customer:* ${recipientName || 'Player / Guest'} (+${phone})
+📋 *Message:* ${label} (\`${templateName || 'template'}\`)
+❌ *Reason:* ${errorMessage || 'Delivery failed'}
+
+👉 Open *Admin → WhatsApp Logs* to edit the number or click *Resend*.`;
+
+    for (const adminPhone of adminPhones) {
+      sendTextMessage({ to: adminPhone, text: alertText }).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[WHATSAPP FAILURE ADMIN ALERT ERROR]', err.message);
+  }
+}
+
+async function processRetryQueue() {
+  if (!process.env.WHATSAPP_TOKEN || !process.env.PHONE_NUMBER_ID) return;
+  try {
+    const due = await pool.query(
+      `SELECT id
+       FROM whatsapp_logs
+       WHERE status = 'failed'
+         AND next_retry_at IS NOT NULL
+         AND next_retry_at <= NOW()
+         AND COALESCE(retry_count, 0) < 2
+         AND template_name IS NOT NULL
+       ORDER BY next_retry_at ASC
+       LIMIT 10`
+    );
+
+    for (const row of due.rows) {
+      const claimed = await pool.query(
+        `UPDATE whatsapp_logs
+         SET next_retry_at = NULL,
+             retry_count = COALESCE(retry_count, 0) + 1
+         WHERE id = $1 AND next_retry_at IS NOT NULL
+         RETURNING *`,
+        [row.id]
+      );
+      if (claimed.rows.length === 0) continue;
+
+      const logRow = claimed.rows[0];
+      const params = Array.isArray(logRow.params) ? logRow.params : [];
+      const res = await sendWhatsAppMessage({
+        phone: logRow.phone,
+        template_name: logRow.template_name,
+        recipientName: logRow.recipient_name,
+        params,
+        purpose: logRow.purpose,
+      });
+
+      if (!res?.success && (logRow.retry_count || 1) >= 2) {
+        await notifyAdminOfWhatsAppFailure({
+          logId: logRow.id,
+          phone: logRow.phone,
+          recipientName: logRow.recipient_name,
+          templateName: logRow.template_name,
+          purpose: logRow.purpose,
+          errorMessage: logRow.error_message || 'Auto-retry exhausted',
+        });
+      }
+    }
+  } catch (err) {
+    console.error('[WHATSAPP RETRY QUEUE ERROR]', err.message);
+  }
+}
+
 module.exports = {
   normalizePhone,
   getTemplatePurpose,
   TEMPLATE_PURPOSE_MAP,
+  isRetryableMetaError,
+  notifyAdminOfWhatsAppFailure,
+  processRetryQueue,
   sendTextMessage,
   sendImageMessage,
   sendInteractiveButtons,

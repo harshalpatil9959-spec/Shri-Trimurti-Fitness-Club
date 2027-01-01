@@ -13,7 +13,9 @@ import {
   ChevronRight,
   Sparkles,
   CheckCircle2,
+  Loader2,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +72,8 @@ export default function AdminWhatsAppLogs() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [rangeFilter, setRangeFilter] = useState<"today" | "7d" | "30d" | "all">("all");
   const [selectedLog, setSelectedLog] = useState<WhatsAppLogRow | null>(null);
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  const [resendPhone, setResendPhone] = useState("");
 
   const fetchLogs = useCallback(async () => {
     setLoading(true);
@@ -95,6 +99,31 @@ export default function AdminWhatsAppLogs() {
       setLoading(false);
     }
   }, [search, templateFilter, statusFilter, rangeFilter, page]);
+
+  const handleOpenInspect = (row: WhatsAppLogRow) => {
+    setSelectedLog(row);
+    setResendPhone(row.phone || "");
+  };
+
+  const handleResend = async (row: WhatsAppLogRow, overridePhone?: string) => {
+    if (resendingId) return;
+    setResendingId(row.id);
+    try {
+      const targetPhone = (overridePhone ?? row.phone ?? "").trim();
+      const res = await api.post(`/whatsapp/logs/${row.id}/resend`, {
+        phone: targetPhone || undefined,
+      });
+      if (res.data?.success) {
+        toast.success(`Template resent to +${res.data.phone || targetPhone}`);
+        setSelectedLog(null);
+        fetchLogs();
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || "Failed to resend WhatsApp message");
+    } finally {
+      setResendingId(null);
+    }
+  };
 
   useEffect(() => {
     const t = setTimeout(fetchLogs, 200);
@@ -365,14 +394,32 @@ export default function AdminWhatsAppLogs() {
                     </div>
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setSelectedLog(row)}
-                      className="h-8 px-2.5 text-xs gap-1.5"
-                    >
-                      <Eye className="w-3.5 h-3.5" /> Inspect
-                    </Button>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      {row.status === "failed" && row.template_name && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={resendingId === row.id}
+                          onClick={() => handleResend(row)}
+                          className="h-8 px-2.5 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
+                        >
+                          {resendingId === row.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          Resend
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleOpenInspect(row)}
+                        className="h-8 px-2.5 text-xs gap-1.5"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Inspect
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -407,11 +454,29 @@ export default function AdminWhatsAppLogs() {
                   {row.error_message}
                 </p>
               )}
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex items-center justify-between pt-1 gap-2">
                 <span className="text-[11px] text-muted-foreground">{formatIstTimestamp(row.created_at)}</span>
-                <Button variant="outline" size="sm" onClick={() => setSelectedLog(row)} className="h-7 px-2.5 text-xs gap-1">
-                  <Eye className="w-3 h-3" /> Details
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {row.status === "failed" && row.template_name && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={resendingId === row.id}
+                      onClick={() => handleResend(row)}
+                      className="h-7 px-2.5 text-xs gap-1 border-primary/30 text-primary hover:bg-primary/10"
+                    >
+                      {resendingId === row.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Send className="w-3 h-3" />
+                      )}
+                      Resend
+                    </Button>
+                  )}
+                  <Button variant="outline" size="sm" onClick={() => handleOpenInspect(row)} className="h-7 px-2.5 text-xs gap-1">
+                    <Eye className="w-3 h-3" /> Details
+                  </Button>
+                </div>
               </div>
             </div>
           ))}
@@ -495,6 +560,37 @@ export default function AdminWhatsAppLogs() {
                 <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive">
                   <p className="font-bold uppercase tracking-wider text-[10px] mb-1">Failure Reason</p>
                   <p>{selectedLog.error_message}</p>
+                </div>
+              )}
+
+              {selectedLog.template_name && (
+                <div className="p-3 rounded-xl bg-muted/40 border border-border space-y-2">
+                  <p className="font-bold uppercase tracking-wider text-[10px] text-muted-foreground">
+                    Resend / Edit WhatsApp Number
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Input
+                      type="tel"
+                      value={resendPhone}
+                      onChange={(e) => setResendPhone(e.target.value)}
+                      placeholder="10-digit or 91XXXXXXXXXX"
+                      className="h-9 font-mono text-xs flex-1"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={resendingId === selectedLog.id}
+                      onClick={() => handleResend(selectedLog, resendPhone)}
+                      className="h-9 gap-1.5 shrink-0"
+                    >
+                      {resendingId === selectedLog.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      Resend Template
+                    </Button>
+                  </div>
                 </div>
               )}
 

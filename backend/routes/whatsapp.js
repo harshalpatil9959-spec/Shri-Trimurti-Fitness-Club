@@ -73,7 +73,8 @@ router.post('/webhook', async (req, res) => {
 
           try {
             const existing = await pool.query(
-              `SELECT id, status FROM whatsapp_logs
+              `SELECT id, status, phone, recipient_name, template_name, purpose, COALESCE(retry_count, 0) AS retry_count
+               FROM whatsapp_logs
                WHERE wamid = $1 OR response->'messages'->0->>'id' = $1
                LIMIT 1`,
               [wamid]
@@ -82,14 +83,41 @@ router.post('/webhook', async (req, res) => {
               const row = existing.rows[0];
               const currentRank = rankMap[row.status] ?? 0;
               if (status === 'failed' || incomingRank >= currentRank) {
+                const canAutoRetry =
+                  status === 'failed' &&
+                  row.retry_count < 2 &&
+                  Boolean(row.template_name) &&
+                  whatsappService.isRetryableMetaError(errObj?.code, errMsg);
+
                 await pool.query(
                   `UPDATE whatsapp_logs
                    SET status = $1,
                        wamid = COALESCE(wamid, $2),
-                       error_message = COALESCE($3, error_message)
+                       error_message = COALESCE($3, error_message),
+                       next_retry_at = CASE WHEN $5 THEN NOW() + interval '2 minutes' ELSE next_retry_at END
                    WHERE id = $4`,
-                  [status, wamid, errMsg, row.id]
+                  [status, wamid, errMsg, row.id, canAutoRetry]
                 );
+
+                if (status === 'failed' && !canAutoRetry) {
+                  whatsappService.notifyAdminOfWhatsAppFailure({
+                    logId: row.id,
+                    phone: row.phone,
+                    recipientName: row.recipient_name,
+                    templateName: row.template_name,
+                    purpose: row.purpose,
+                    errorMessage: errMsg,
+                  }).catch(() => {});
+
+                  const io = req.app.get('io');
+                  if (io) {
+                    io.emit('whatsapp_log_failed', {
+                      id: row.id,
+                      phone: row.phone,
+                      error: errMsg,
+                    });
+                  }
+                }
               }
             }
           } catch (syncErr) {
@@ -483,6 +511,67 @@ router.get('/logs', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('[WHATSAPP LOGS ERROR]', err);
     return res.status(500).json({ error: 'Failed to load WhatsApp template logs' });
+  }
+});
+
+/**
+ * Admin: Resend a failed (or any) logged WhatsApp template message, optionally to an updated phone number.
+ */
+router.post('/logs/:id/resend', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { phone: overridePhone } = req.body || {};
+
+    const logRes = await pool.query('SELECT * FROM whatsapp_logs WHERE id = $1', [id]);
+    if (logRes.rows.length === 0) {
+      return res.status(404).json({ error: 'WhatsApp log entry not found' });
+    }
+
+    const logRow = logRes.rows[0];
+    if (!logRow.template_name) {
+      return res.status(400).json({ error: 'Only template messages can be resent from logs' });
+    }
+
+    const targetPhone = overridePhone && String(overridePhone).trim()
+      ? whatsappService.normalizePhone(String(overridePhone).trim())
+      : logRow.phone;
+
+    if (!targetPhone || targetPhone.replace(/\D/g, '').length < 10) {
+      return res.status(400).json({ error: 'Please provide a valid 10-digit WhatsApp mobile number' });
+    }
+
+    const params = Array.isArray(logRow.params) ? logRow.params : [];
+    const sendResult = await whatsappService.sendWhatsAppMessage({
+      phone: targetPhone,
+      template_name: logRow.template_name,
+      recipientName: logRow.recipient_name || 'Player / Guest',
+      params,
+      purpose: logRow.purpose || whatsappService.getTemplatePurpose(logRow.template_name),
+    });
+
+    await pool.query(
+      `UPDATE whatsapp_logs SET next_retry_at = NULL WHERE id = $1`,
+      [id]
+    ).catch(() => {});
+
+    if (!sendResult?.success) {
+      const apiErr =
+        sendResult?.error?.error?.error_data?.details ||
+        sendResult?.error?.error?.message ||
+        sendResult?.error?.message ||
+        sendResult?.error ||
+        'Failed to resend WhatsApp template';
+      return res.status(400).json({ error: String(apiErr) });
+    }
+
+    return res.json({
+      success: true,
+      phone: targetPhone,
+      wamid: sendResult.data?.messages?.[0]?.id || null,
+    });
+  } catch (err) {
+    console.error('[WHATSAPP LOG RESEND ERROR]', err);
+    return res.status(500).json({ error: 'Failed to resend WhatsApp message' });
   }
 });
 
